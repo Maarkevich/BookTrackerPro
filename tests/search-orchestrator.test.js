@@ -83,11 +83,14 @@ describe('3.9.6: PWA/offline-контракт модуля search-rank.js', () =
     expect(missing, `не прекешены: ${missing.join(', ')}`).toEqual([]);
   });
 
-  it('CACHE_NAME обновлён и синхронизирован с version.json', () => {
+  it('CACHE_NAME обновлён и синхронизирован с version.json/package.json', () => {
     const cache = (SW.match(/const\s+CACHE_NAME\s*=\s*'([^']+)'/) || [])[1];
     const meta = JSON.parse(read('version.json'));
+    const pkg = JSON.parse(read('package.json'));
     expect(cache).toBe(meta.cache);
-    expect(meta.version).toBe('3.9.6');
+    // version.json и package.json обязаны совпадать; кеш выводится из версии
+    expect(meta.version).toBe(pkg.version);
+    expect(cache).toBe(`btp-v${meta.version}`);
   });
 
   it('search-rank.js — чистый модуль: без сети, DOM и IndexedDB', () => {

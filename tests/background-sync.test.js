@@ -19,6 +19,12 @@
 //        pendingSync=false, элемент УДАЛЁН из очереди;
 //      — fetch 503 → элемент ОСТАЁТСЯ в очереди для повторной попытки;
 //      — офлайн в момент sync → очередь не тронута.
+//
+//   C) 🔖 3.9.7 — единый контракт ISBN-сверки (тот же, что в isbn.js
+//      и search-rank.js): метаданные берётся только из volume, чей
+//      industryIdentifier эквивалентен запрошенному ISBN (10 ↔ 13).
+//      items[0] без проверки больше не используется — досинхронизация
+//      не может записать в книгу данные ДРУГОЙ книги.
 
 import 'fake-indexeddb/auto';
 import { readFileSync } from 'node:fs';
@@ -103,9 +109,20 @@ function loadSW({ onLine = true, fetchImpl } = {}) {
   return { runSync };
 }
 
-function okGoogleResponse(volumeInfo) {
-  return { ok: true, json: async () => ({ items: [{ volumeInfo }] }) };
+/**
+ * Реалистичный ответ Google Books: volume ОБЯЗАТЕЛЬНО с
+ * industryIdentifiers — без них сверка ISBN невозможна и данные
+ * не должны применяться (🔖 3.9.7).
+ * @param {object} volumeInfo
+ * @param {{identifiers?: Array<{type:string, identifier:string}>, items?: object[]}} [opts]
+ */
+function okGoogleResponse(volumeInfo, { identifiers = [{ type: 'ISBN_13', identifier: VALID_ISBN }], items } = {}) {
+  const list = items || [{ volumeInfo: { ...volumeInfo, industryIdentifiers: identifiers } }];
+  return { ok: true, json: async () => ({ items: list }) };
 }
+
+const WRONG_ISBN = '9785170987658';       // другая книга (ISBN-13)
+const EQUIV_ISBN10 = '1566199093';        // тот же ISBN в форме ISBN-13=VALID_ISBN
 
 beforeEach(async () => {
   setOnline(true);
@@ -251,5 +268,112 @@ describe('P3-2: syncBookMetadata() в sw.js — обработка очеред�
 
     expect(await getPendingSync()).toHaveLength(1);
     expect((await loadBooks()).find((b) => b.id === 'b1')).toMatchObject({ title: 'A', pendingSync: true });
+  });
+});
+
+// ═══════════════════════════════════════════════════════════════════
+// 🔖 3.9.7 — background sync использует ТОТ ЖЕ контракт ISBN-сверки,
+// что isbn.js (P2-12) и search-rank.js.
+//
+// Воспроизводим саму проблему: Google Books при запросе по ISBN может
+// вернуть первой ДРУГУЮ книгу (например переиздание/похожий том).
+// Старый код брал data.items[0] и записывал её поля в книгу пользователя.
+// ═══════════════════════════════════════════════════════════════════
+describe('3.9.7: syncBookMetadata — exact ISBN matching (единый контракт)', () => {
+  it('items[0] — другая книга (другой ISBN) → поля НЕ применяются', async () => {
+    await putBook({ id: 'b1', title: 'Старая', author: 'Свой автор', status: 'added', isbn: VALID_ISBN, pendingSync: true });
+    await putPendingSync({ id: 'ps_b1', bookId: 'b1', isbn: VALID_ISBN });
+
+    const sw = loadSW({
+      fetchImpl: async () => okGoogleResponse(
+        { title: 'ЧУЖАЯ КНИГА', authors: ['Чужой автор'], pageCount: 999 },
+        { identifiers: [{ type: 'ISBN_13', identifier: WRONG_ISBN }] },
+      ),
+    });
+    await sw.runSync();
+
+    const book = (await loadBooks()).find((b) => b.id === 'b1');
+    expect(book.title).toBe('Старая');
+    expect(book.author).toBe('Свой автор');
+    expect(book.pageCount).not.toBe(999);
+    // попытка завершена: очередь очищена, маркер снят — повторных записей нет
+    expect(book.pendingSync).toBe(false);
+    expect(await getPendingSync()).toEqual([]);
+  });
+
+  it('среди нескольких items совпадение берётся не по позиции, а по ISBN', async () => {
+    await putBook({ id: 'b1', title: 'Старая', status: 'added', isbn: VALID_ISBN, pendingSync: true });
+    await putPendingSync({ id: 'ps_b1', bookId: 'b1', isbn: VALID_ISBN });
+
+    const sw = loadSW({
+      fetchImpl: async () => okGoogleResponse(null, {
+        items: [
+          { volumeInfo: { title: 'ЧУЖАЯ', industryIdentifiers: [{ type: 'ISBN_13', identifier: WRONG_ISBN }] } },
+          { volumeInfo: { title: 'НУЖНАЯ', authors: ['Искомый автор'], industryIdentifiers: [{ type: 'ISBN_13', identifier: VALID_ISBN }] } },
+        ],
+      }),
+    });
+    await sw.runSync();
+
+    expect((await loadBooks()).find((b) => b.id === 'b1')).toMatchObject({
+      title: 'НУЖНАЯ', author: 'Искомый автор', pendingSync: false,
+    });
+  });
+
+  it('ISBN-10 в ответе эквивалентен ISBN-13 из очереди → данные применяются', async () => {
+    await putBook({ id: 'b1', title: 'Старая', status: 'added', isbn: VALID_ISBN, pendingSync: true });
+    await putPendingSync({ id: 'ps_b1', bookId: 'b1', isbn: VALID_ISBN });
+
+    const sw = loadSW({
+      fetchImpl: async () => okGoogleResponse(
+        { title: 'Переиздание', authors: ['Автор'] },
+        { identifiers: [{ type: 'ISBN_10', identifier: EQUIV_ISBN10 }] },
+      ),
+    });
+    await sw.runSync();
+
+    expect((await loadBooks()).find((b) => b.id === 'b1')).toMatchObject({ title: 'Переиздание' });
+  });
+
+  it('volume без industryIdentifiers → данных не берём (без слепого items[0])', async () => {
+    await putBook({ id: 'b1', title: 'Старая', status: 'added', isbn: VALID_ISBN, pendingSync: true });
+    await putPendingSync({ id: 'ps_b1', bookId: 'b1', isbn: VALID_ISBN });
+
+    const sw = loadSW({
+      fetchImpl: async () => ({ ok: true, json: async () => ({ items: [{ volumeInfo: { title: 'БЕЗ ISBN' } }] }) }),
+    });
+    await sw.runSync();
+
+    const book = (await loadBooks()).find((b) => b.id === 'b1');
+    expect(book.title).toBe('Старая');
+    expect(book.pendingSync).toBe(false);
+    expect(await getPendingSync()).toEqual([]);
+  });
+
+  it('контракт сохранён: empty items → книга не тронута, очередь очищена', async () => {
+    await putBook({ id: 'b1', title: 'Старая', author: 'Автор', status: 'added', isbn: VALID_ISBN, pendingSync: true });
+    await putPendingSync({ id: 'ps_b1', bookId: 'b1', isbn: VALID_ISBN });
+
+    const sw = loadSW({ fetchImpl: async () => ({ ok: true, json: async () => ({ items: [] }) }) });
+    await sw.runSync();
+
+    const book = (await loadBooks()).find((b) => b.id === 'b1');
+    expect(book).toMatchObject({ title: 'Старая', author: 'Автор', pendingSync: false });
+    expect(await getPendingSync()).toEqual([]);
+  });
+
+  it('запрос идёт по ISBN из очереди и шире одного элемента (maxResults=10)', async () => {
+    await putBook({ id: 'b1', title: 'Старая', status: 'added', isbn: VALID_ISBN, pendingSync: true });
+    await putPendingSync({ id: 'ps_b1', bookId: 'b1', isbn: VALID_ISBN });
+
+    const urls = [];
+    const sw = loadSW({
+      fetchImpl: async (url) => { urls.push(String(url)); return okGoogleResponse({ title: 'ОК' }); },
+    });
+    await sw.runSync();
+
+    expect(urls).toHaveLength(1);
+    expect(urls[0]).toContain(`q=isbn:${VALID_ISBN}`);
+    expect(urls[0]).toContain('maxResults=10');
   });
 });

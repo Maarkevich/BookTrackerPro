@@ -2,8 +2,10 @@
 // 🔖 v3.8.8 | 2026-09-25
 // 📝 Service Worker: оффлайн-кеш, стратегии, обновления
 //
-//    ⚠️ НОВОЕ в 3.9.6: бумп CACHE_NAME → btp-v3.9.6
-//    В app shell добавлен search-rank.js (Search Orchestrator).
+//    ⚠️ НОВОЕ в 3.9.7: бумп CACHE_NAME → btp-v3.9.7
+//    Background Sync: метаданные применяются только после сверки ISBN
+//    (exact match, ISBN-10 ↔ ISBN-13) — данные другой книги больше
+//    не попадают в библиотеку.
 //    Сохранено из 3.8.7: CORS-прокси xKiro, OCR runtime-cache,
 //    нормализация URL, Background Sync, Periodic Sync, Push-заготовка
 // ─────────────────────────────────────────────
@@ -12,7 +14,7 @@ const BASE = '/BookTrackerPro';
 
 // Имя кеша — МЕНЯЕТСЯ при каждом обновлении!
 // Должно совпадать с полем "cache" в version.json
-const CACHE_NAME = 'btp-v3.9.6';
+const CACHE_NAME = 'btp-v3.9.7';
 
 const COVER_CACHE_NAME = 'btp-covers-v1';
 // 🔖 3.8.6: btp-ocr-v1 → btp-ocr-v2 — в v1 на устройствах могли
@@ -296,6 +298,54 @@ self.addEventListener('sync', (event) => {
   if (event.tag === 'sync-book-metadata') event.waitUntil(syncBookMetadata());
 });
 
+// 🔖 3.9.7: единый контракт ISBN-сверки для background sync.
+// Метаданные применяются ТОЛЬКО к тому volume, чей industryIdentifier
+// эквивалентен запрошенному ISBN (ISBN-10 ↔ ISBN-13, дефисы, X) — та же
+// защита, что в isbn.js (P2-12) и search-rank.js. Раньше брался
+// data.items[0], и досинхронизация могла записать в книгу данные ДРУГОЙ
+// книги. sw.js — классический worker-скрипт (без import), поэтому
+// минимальная копия нормализатора живёт здесь; синхронность контракта
+// проверяется тестами tests/background-sync.test.js и search-rank.
+function swNormalizeIsbn(value) {
+  const s = String(value || '').replace(/[\s\-–—]/g, '').toUpperCase();
+  if (/^\d{13}$/.test(s) && (s.startsWith('978') || s.startsWith('979'))) {
+    let sum = 0;
+    for (let i = 0; i < 12; i++) sum += Number(s[i]) * (i % 2 === 0 ? 1 : 3);
+    return (10 - (sum % 10)) % 10 === Number(s[12]) ? s : '';
+  }
+  if (/^\d{9}[\dX]$/.test(s)) {
+    let sum = 0;
+    for (let i = 0; i < 9; i++) sum += Number(s[i]) * (10 - i);
+    sum += s[9] === 'X' ? 10 : Number(s[9]);
+    if (sum % 11 !== 0) return '';
+    const base = '978' + s.slice(0, 9);
+    let csum = 0;
+    for (let i = 0; i < 12; i++) csum += Number(base[i]) * (i % 2 === 0 ? 1 : 3);
+    return base + String((10 - (csum % 10)) % 10);
+  }
+  return '';
+}
+
+function swIsbnEquivalent(a, b) {
+  const left = swNormalizeIsbn(a);
+  const right = swNormalizeIsbn(b);
+  return Boolean(left && right && left === right);
+}
+
+/** Первый volume с подтверждённым совпадением ISBN (или null). */
+function swVerifiedVolume(data, isbn) {
+  const wanted = swNormalizeIsbn(isbn);
+  if (!wanted) return null;
+  const items = Array.isArray(data && data.items) ? data.items : [];
+  for (const item of items) {
+    const volume = item && item.volumeInfo;
+    if (!volume || !volume.title) continue;
+    const ids = Array.isArray(volume.industryIdentifiers) ? volume.industryIdentifiers : [];
+    if (ids.some((entry) => swIsbnEquivalent(wanted, entry && entry.identifier))) return volume;
+  }
+  return null;
+}
+
 async function syncBookMetadata() {
   try {
     const db = await openDbFromSW();
@@ -306,26 +356,29 @@ async function syncBookMetadata() {
       if (!navigator.onLine) break;
       let handled = false;
       try {
-        const response = await fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${item.isbn}&maxResults=1`);
+        const response = await fetch(`https://www.googleapis.com/books/v1/volumes?q=isbn:${encodeURIComponent(item.isbn)}&maxResults=10`);
         // 🆕 P3-2: элемент удаляется из очереди ТОЛЬКО при успешном ответе —
         // метаданные применены или их просто нет (manual-запись).
         // При сбое сети / не-ok элемент ОСТАЁТСЯ для повторной попытки.
         if (response.ok) {
           handled = true;
           const data = await response.json();
-          const volume = data.items?.[0]?.volumeInfo;
-          if (volume?.title) {
-            const book = await getFromStore(db, 'books', item.bookId);
-            if (book) {
+          // 🔖 3.9.7: берём только volume, чей ISBN совпал с запрошенным.
+          const volume = swVerifiedVolume(data, item.isbn);
+          const book = await getFromStore(db, 'books', item.bookId);
+          if (book) {
+            if (volume) {
               book.title = volume.title || book.title;
               book.author = (volume.authors || []).join(', ') || book.author;
               book.pageCount = volume.pageCount || book.pageCount;
               book.publishedDate = volume.publishedDate || book.publishedDate;
               book.publisher = volume.publisher || book.publisher;
               book.description = volume.description || book.description;
-              book.pendingSync = false;
-              await putToStore(db, 'books', book);
             }
+            // Попытка завершена: данные применены либо их нет в API.
+            // Флаг снимаем всегда, иначе книга вечно «ждёт синхронизации».
+            book.pendingSync = false;
+            await putToStore(db, 'books', book);
           }
         }
       } catch { break; }
