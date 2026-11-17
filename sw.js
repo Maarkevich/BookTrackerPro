@@ -2,8 +2,8 @@
 // 🔖 v3.8.8 | 2026-09-25
 // 📝 Service Worker: оффлайн-кеш, стратегии, обновления
 //
-//    ⚠️ НОВОЕ в 3.9.5: бумп CACHE_NAME → btp-v3.9.5
-//    Единый отчёт об источниках (source report) в AI-поиске.
+//    ⚠️ НОВОЕ в 3.9.6: бумп CACHE_NAME → btp-v3.9.6
+//    В app shell добавлен search-rank.js (Search Orchestrator).
 //    Сохранено из 3.8.7: CORS-прокси xKiro, OCR runtime-cache,
 //    нормализация URL, Background Sync, Periodic Sync, Push-заготовка
 // ─────────────────────────────────────────────
@@ -12,7 +12,7 @@ const BASE = '/BookTrackerPro';
 
 // Имя кеша — МЕНЯЕТСЯ при каждом обновлении!
 // Должно совпадать с полем "cache" в version.json
-const CACHE_NAME = 'btp-v3.9.5';
+const CACHE_NAME = 'btp-v3.9.6';
 
 const COVER_CACHE_NAME = 'btp-covers-v1';
 // 🔖 3.8.6: btp-ocr-v1 → btp-ocr-v2 — в v1 на устройствах могли
@@ -38,6 +38,7 @@ const SHELL_ASSETS = [
   `${BASE}/extract.js`,
   `${BASE}/normalize.js`,
   `${BASE}/sources.js`,
+  `${BASE}/search-rank.js`,
   `${BASE}/ocr.js`,
   `${BASE}/content.js`,
   `${BASE}/review.js`,

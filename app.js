@@ -98,6 +98,8 @@ import {
 } from './normalize.js';
 // 🔖 3.9.5: единый реестр источников для отчёта о загрузке страниц.
 import { getSourceEntry, normalizeSourceHost } from './sources.js';
+// 🔖 3.9.6: детерминированный ranking/дедупликация результатов поиска.
+import { rankSearchResults } from './search-rank.js';
 import { registerSW, setupOnlineIndicator, registerPendingSync } from './sw-register.js';
 import { showConfirm, attachCustomSelect, attachDatePicker } from './uikit.js';
 import { icon, statusIcon, contentTypeIcon, CONTENT_TYPE_ICONS, CONTENT_STATUS_ICONS } from './icons.js';
@@ -2541,7 +2543,8 @@ async function handleWebSearch() {
 
   const litresKeys = S.settings.lrAppId && S.settings.lrSecret
     ? { appId: S.settings.lrAppId, secretKey: S.settings.lrSecret } : null;
-  const results = await searchBooks(query, litresKeys);
+  // 🔖 3.9.6: детерминированный ranking и дедупликация (exact ISBN первым).
+  const results = rankSearchResults(await searchBooks(query, litresKeys), { query });
 
   if (results.length === 0) {
     resultsEl.innerHTML = '<div class="text-center text-muted text-small" style="padding:14px">Ничего не найдено. Попробуйте другой запрос или заполните вручную.</div>';
@@ -2791,15 +2794,17 @@ async function handleAiBookSearch(fb, options = {}) {
 
   resultsEl.innerHTML = '<div class="text-center text-muted text-small" style="padding:14px"><div class="spinner" style="margin:0 auto 8px;width:26px;height:26px"></div>Ищу через AI...</div>';
   try {
+    const isIsbnQuery = /^\d{10,13}$/.test(cleanISBN(query));
     // Для ISBN ищем шире: каталоги и магазины часто дают разные поля и цены.
     let results = await getAiClient(S.settings).search({ query, maxResults: 10 });
     // 🔖 3.9.1 §3B: поиск ограничиваем включёнными российскими источниками.
     results = filterSourceResults(results);
+    // 🔖 3.9.6: exact ISBN и качество источника — выше; дубликаты убираются.
+    results = rankSearchResults(results, { query, queryIsbn: isIsbnQuery ? cleanISBN(query) : '' });
     if (results.length === 0) {
       resultsEl.innerHTML = '<div class="text-center text-muted text-small" style="padding:14px">Ничего не найдено. Попробуйте другой запрос.</div>';
       return;
     }
-    const isIsbnQuery = /^\d{10,13}$/.test(cleanISBN(query));
     resultsEl.innerHTML = `
       ${isIsbnQuery ? `<div class="form-hint" style="padding:8px 10px">ISBN найден в ${results.length} источниках. Нажмите «Собрать данные из всех источников», чтобы получить сводную карточку и все цены.</div>
       <button type="button" id="bf-ai-merge" class="btn-primary" style="width:100%;margin:6px 0 10px">${icon('sparkles', 14)} Собрать данные из всех источников</button>` : ''}
@@ -4727,7 +4732,7 @@ function renderSettingsTab() {
     </div>
     <div class="settings-section">
       <h3>${icon('gear', 15)} О приложении</h3>
-      <p class="hint">Book Tracker Pro v3.9.5 · Трекер книг для бук-блогера · Работает оффлайн</p>
+      <p class="hint">Book Tracker Pro v3.9.6 · Трекер книг для бук-блогера · Работает оффлайн</p>
     </div>
   `;
 
