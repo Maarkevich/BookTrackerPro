@@ -100,6 +100,8 @@ import {
 import { getSourceEntry, normalizeSourceHost } from './sources.js';
 // 🔖 3.9.6: детерминированный ranking/дедупликация результатов поиска.
 import { rankSearchResults } from './search-rank.js';
+// 🔖 3.9.8: OCR → поиск книги (разбор распознанного текста + подтверждение).
+import { analyzeOcrText, searchStrategies } from './ocr-search.js';
 import { registerSW, setupOnlineIndicator, registerPendingSync } from './sw-register.js';
 import { showConfirm, attachCustomSelect, attachDatePicker } from './uikit.js';
 import { icon, statusIcon, contentTypeIcon, CONTENT_TYPE_ICONS, CONTENT_STATUS_ICONS } from './icons.js';
@@ -1781,6 +1783,8 @@ function openBookForm(book = null) {
         <button id="bf-websearch" class="btn-secondary" style="width:auto;flex-shrink:0">${icon('search', 14)} Искать</button>
       </div>
       <div id="bf-webresults" class="web-search-results"></div>
+      <button type="button" id="bf-ocr-search" class="btn-secondary" style="width:100%;margin-top:8px">${icon('scan', 14)} Распознать текст с фото и найти книгу</button>
+      <div class="form-hint">Сфотографируйте титульную страницу или разворот — приложение извлечёт ISBN/название/автора и спросит, где искать.</div>
     </div>
     ${isAiConfigured(S.settings) ? `
     <div class="form-group">
@@ -2004,6 +2008,8 @@ function openBookForm(book = null) {
     if (isbn) handleIsbnLookup(isbn);
   });
   fb.querySelector('#bf-websearch').addEventListener('click', () => handleWebSearch());
+  // 🔖 3.9.8: OCR → поиск книги (сценарий выбирает пользователь).
+  fb.querySelector('#bf-ocr-search')?.addEventListener('click', () => handleOcrBookSearch(fb));
   fb.querySelector('#bf-webquery').addEventListener('keydown', (e) => { if (e.key === 'Enter') handleWebSearch(); });
 
   // 🔖 3.8.6: AI-поиск книги (xKiro).
@@ -2615,6 +2621,134 @@ function filterSourceResults(results) {
   };
   const preferred = results.filter(matches);
   return preferred.length ? preferred : results;
+}
+
+// ═══════════════════════════════════════════════
+//  🔖 3.9.8: OCR → ПОИСК КНИГИ (с подтверждением)
+// ═══════════════════════════════════════════════
+let _ocrSearchBusy = false;
+
+/**
+ * Фото страницы → OCR (пользователь правит распознанный текст в оверлее
+ * ocr.js) → извлечение ISBN/названия/автора (ocr-search.js) → СПРАШИВАЕМ,
+ * где искать. Автоматического поиска «по умолчанию» нет: сеть вызывается
+ * только после явного выбора пользователя.
+ * @param {HTMLElement} fb — тело формы книги
+ */
+async function handleOcrBookSearch(fb) {
+  if (_ocrSearchBusy) return;
+  _ocrSearchBusy = true;
+  try {
+    // checkOcrSupport ходит в сеть (HEAD) — оффлайн это не показатель:
+    // если полный комплект OCR-ресурсов уже в runtime-кеше, OCR работает.
+    const support = await checkOcrSupport();
+    if (!support || support.ok === false) {
+      const cached = await isOcrReadyOffline();
+      if (!cached || cached.ok === false) {
+        showToast(`⚠️ OCR недоступен: ${(support && support.error) || 'ресурсы не загружены'}`, 'error');
+        return;
+      }
+    }
+    const text = await captureQuoteByPhoto();
+    if (!text) return;                        // отменено — ничего не ищем
+    openOcrSearchConfirm(fb, analyzeOcrText(text));
+  } finally {
+    _ocrSearchBusy = false;
+  }
+}
+
+/**
+ * Окно подтверждения: что увидели в тексте + варианты поиска.
+ * Кнопки соответствуют сценариям из searchStrategies(); при пустом
+ * анализе остаётся только ручной запрос.
+ *
+ * @param {HTMLElement} fb — контейнер формы (нужны #bf-webquery/#bf-ai-query)
+ * @param {ReturnType<typeof analyzeOcrText>} analysis
+ * @param {{onIsbn?:Function,onWeb?:Function,onAi?:Function,aiConfigured?:boolean}} [hooks]
+ *   onIsbn/onWeb/onAi — способ запустить поиск; по умолчанию используются
+ *   штатные обработчики формы. Нужны для тестов и для единой точки запуска.
+ */
+export function openOcrSearchConfirm(fb, analysis, hooks = {}) {
+  const found = analysis || {};
+  const aiReady = hooks.aiConfigured !== undefined
+    ? Boolean(hooks.aiConfigured)
+    : (isAiConfigured(S.settings) && isAiModelConfigured(S.settings));
+  const strategies = searchStrategies(found, { aiConfigured: aiReady });
+  const onIsbn = hooks.onIsbn || ((value) => handleIsbnLookup(value));
+  const onWeb = hooks.onWeb || ((value) => {
+    const webInput = fb.querySelector('#bf-webquery');
+    if (webInput) webInput.value = value;
+    handleWebSearch();
+  });
+  const onAi = hooks.onAi || ((value) => {
+    const aiInput = fb.querySelector('#bf-ai-query');
+    if (aiInput) aiInput.value = value;
+    handleAiBookSearch(fb);
+  });
+  const detected = [
+    found.isbn ? `<div class="ocr-search-row"><span class="badge">ISBN</span> <strong>${esc(found.isbn)}</strong></div>` : '',
+    found.title ? `<div class="ocr-search-row"><span class="badge">Название</span> ${esc(found.title)}</div>` : '',
+    found.author ? `<div class="ocr-search-row"><span class="badge">Автор</span> ${esc(found.author)}</div>` : '',
+  ].filter(Boolean).join('');
+  // Кнопки — ровно сценарии из searchStrategies(); если распознано ничего,
+  // остаётся ручной запрос (поиск по '' не запускается никогда).
+  const actions = strategies.length
+    ? strategies.map((s) => `<button type="button" class="btn-${s.id === 'isbn' ? 'primary' : 'secondary'} ocrs-go" data-strategy="${escAttr(s.id)}">${esc(s.label)}</button>`).join('')
+    : `<button type="button" class="btn-secondary ocrs-go" data-strategy="web">${icon('search', 14)} Искать в интернете</button>`;
+
+  const overlay = document.createElement('div');
+  overlay.className = 'overlay';
+  overlay.innerHTML = `
+    <div class="overlay-panel" style="max-height:88dvh">
+      <div class="overlay-header">
+        <h2>${icon('scan', 16)} Найти книгу по фото</h2>
+        <button class="icon-btn ocrs-close" aria-label="Закрыть">${icon('close', 16)}</button>
+      </div>
+      <div class="overlay-body">
+        ${detected || `<div class="form-hint">ISBN и название не распознаны. Проверьте текст или введите запрос вручную — поиск запустится только после нажатия кнопки.</div>`}
+        ${found.excerpt ? `<details class="mt-8"><summary class="text-small text-muted" style="cursor:pointer">Показать распознанный текст</summary><div class="text-small" style="margin-top:6px;white-space:pre-wrap">${esc(found.excerpt)}</div></details>` : ''}
+        <div class="form-group" style="margin-top:12px">
+          <label for="ocrs-query">Запрос</label>
+          <input type="text" id="ocrs-query" value=""/>
+        </div>
+        <div class="btn-group ocr-search-actions" style="flex-wrap:wrap">
+          ${actions}
+          <button type="button" class="btn-secondary ocrs-cancel">Отмена</button>
+        </div>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+  trackOverlay(overlay, { onClose: () => close() });
+
+  const close = () => { overlay.remove(); untrackOverlay(overlay); };
+  const input = overlay.querySelector('#ocrs-query');
+  // Значение ставим свойством DOM, а не через атрибут: разметка из
+  // распознанного текста не может «раскрыться» в innerHTML оверлея.
+  input.value = found.isbn || found.query || '';
+  const currentQuery = () => (input.value || '').trim();
+
+  function run(strategyId) {
+    const typed = currentQuery();
+    const value = strategyId === 'isbn'
+      ? (found.isbn || typed)
+      : (typed || found.query || '');
+    if (!value) { showToast('⚠️ Введите запрос для поиска', 'error'); return; }
+    close();
+    if (strategyId === 'isbn') onIsbn(value);
+    else if (strategyId === 'ai') onAi(value);
+    else onWeb(value);
+  }
+
+  overlay.querySelector('.ocrs-close').addEventListener('click', close);
+  overlay.querySelector('.ocrs-cancel').addEventListener('click', close);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); run(strategies[0]?.id || 'web'); }
+  });
+  overlay.querySelectorAll('.ocrs-go').forEach((btn) => {
+    btn.addEventListener('click', () => run(btn.dataset.strategy));
+  });
+  setTimeout(() => input.focus(), 60);
 }
 
 // ═══════════════════════════════════════════════
@@ -4732,7 +4866,7 @@ function renderSettingsTab() {
     </div>
     <div class="settings-section">
       <h3>${icon('gear', 15)} О приложении</h3>
-      <p class="hint">Book Tracker Pro v3.9.7 · Трекер книг для бук-блогера · Работает оффлайн</p>
+      <p class="hint">Book Tracker Pro v3.9.8 · Трекер книг для бук-блогера · Работает оффлайн</p>
     </div>
   `;
 

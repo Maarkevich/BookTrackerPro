@@ -2,10 +2,10 @@
 // 🔖 v3.8.8 | 2026-09-25
 // 📝 Service Worker: оффлайн-кеш, стратегии, обновления
 //
-//    ⚠️ НОВОЕ в 3.9.7: бумп CACHE_NAME → btp-v3.9.7
-//    Background Sync: метаданные применяются только после сверки ISBN
-//    (exact match, ISBN-10 ↔ ISBN-13) — данные другой книги больше
-//    не попадают в библиотеку.
+//    ⚠️ НОВОЕ в 3.9.8: бумп CACHE_NAME → btp-v3.9.8
+//    OCR → поиск книги (ocr-search.js) + кнопка в форме добавления.
+//    Предыстория 3.9.7: Background Sync применяет метаданные только
+//    после сверки ISBN (exact match, ISBN-10 ↔ ISBN-13).
 //    Сохранено из 3.8.7: CORS-прокси xKiro, OCR runtime-cache,
 //    нормализация URL, Background Sync, Periodic Sync, Push-заготовка
 // ─────────────────────────────────────────────
@@ -14,7 +14,7 @@ const BASE = '/BookTrackerPro';
 
 // Имя кеша — МЕНЯЕТСЯ при каждом обновлении!
 // Должно совпадать с полем "cache" в version.json
-const CACHE_NAME = 'btp-v3.9.7';
+const CACHE_NAME = 'btp-v3.9.8';
 
 const COVER_CACHE_NAME = 'btp-covers-v1';
 // 🔖 3.8.6: btp-ocr-v1 → btp-ocr-v2 — в v1 на устройствах могли
@@ -41,6 +41,7 @@ const SHELL_ASSETS = [
   `${BASE}/normalize.js`,
   `${BASE}/sources.js`,
   `${BASE}/search-rank.js`,
+  `${BASE}/ocr-search.js`,
   `${BASE}/ocr.js`,
   `${BASE}/content.js`,
   `${BASE}/review.js`,

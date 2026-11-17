@@ -1621,6 +1621,21 @@ details summary:hover { color: var(--accent); }
 .source-report-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 
 /* ═══════════════════════════════════════════════
+   OCR → ПОИСК (3.9.8)
+   ═══════════════════════════════════════════════ */
+.ocr-search-row {
+  display: flex; align-items: baseline; gap: 8px;
+  font-size: .85rem; color: var(--text-secondary);
+  padding: 4px 0;
+  border-bottom: 1px solid var(--border-soft);
+}
+.ocr-search-row:last-child { border-bottom: none; }
+.ocr-search-row .badge { flex-shrink: 0; }
+.ocr-search-actions { gap: 8px; }
+.ocr-search-actions .btn-primary,
+.ocr-search-actions .btn-secondary { width: auto; flex: 1 1 auto; white-space: nowrap; }
+
+/* ═══════════════════════════════════════════════
    LINK PREVIEW CARD (Microlink)
    ═══════════════════════════════════════════════ */
 .link-preview-card {

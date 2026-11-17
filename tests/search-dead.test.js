@@ -38,6 +38,11 @@ const MODULES = [
   'utils.js',
 ];
 
+// 🔖 3.9.8: guard именно мёртвого модуля search.js. Ссылки вида
+// './ocr-search.js' (модуль с суффиксом '-search.js') — легитимные,
+// поэтому ищем 'search.js' только на границе слова (не после '-'/\w).
+const DEAD_SEARCH_REF = /(?:^|[^-\w])search\.js(?!on)/;
+
 describe('P2-6: мёртвый search.js удалён, active search — единственная реализация', () => {
   it('search.js больше не существует в проекте', () => {
     expect(exists('search.js')).toBe(false);
@@ -47,8 +52,18 @@ describe('P2-6: мёртвый search.js удалён, active search — еди�
     for (const mod of MODULES) {
       if (!exists(mod)) continue; // нет такого модуля — тоже ок
       const src = read(mod);
-      expect(src, `${mod} не должен ссылаться на search.js`).not.toMatch(/search\.js(?!on)/);
+      expect(src, `${mod} не должен ссылаться на search.js`).not.toMatch(DEAD_SEARCH_REF);
     }
+  });
+
+  it('guard работает: реальная ссылка на мёртвый search.js обнаруживается', () => {
+    // позитивный контроль — иначе ослабление регулярки осталось бы незамеченным
+    expect("import { x } from './search.js';").toMatch(DEAD_SEARCH_REF);
+    expect('`${BASE}/search.js`,').toMatch(DEAD_SEARCH_REF);
+    expect('<script src="search.js"></script>').toMatch(DEAD_SEARCH_REF);
+    // а легитимные имена с суффиксом -search.js — нет
+    expect("import { x } from './ocr-search.js';").not.toMatch(DEAD_SEARCH_REF);
+    expect('`${BASE}/ocr-search.js`,').not.toMatch(DEAD_SEARCH_REF);
   });
 
   it('index.html использует активные DOM-элементы поиска (не search.js)', () => {
@@ -62,7 +77,9 @@ describe('P2-6: мёртвый search.js удалён, active search — еди�
 
   it('sw.js app shell не содержит search.js', () => {
     const sw = read('sw.js');
-    expect(sw).not.toContain('search.js');
+    // 'ocr-search.js'/'search-rank.js' — легитимные модули, не мёртвый search.js
+    expect(sw).not.toMatch(DEAD_SEARCH_REF);
+    expect(sw).toContain('/ocr-search.js');   // новый модуль обязан быть в shell
   });
 
   it('активная реализация matchesBook() работает (контракт не сломан)', () => {
