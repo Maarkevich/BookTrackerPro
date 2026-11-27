@@ -26,7 +26,12 @@
 // ─────────────────────────────────────────────
 import { saveReviewForBook, removeReviewFromBook, loadBooks, loadSettings } from './db.js';
 // 🔖 3.8.6: AI-исправление текста отзыва (клиент xKiro — ai.js)
-import { getAiClient, isAiConfigured, isAiModelConfigured, AiApiError } from './ai.js';
+import * as AiClient from './ai.js';
+const { getAiClient, isAiConfigured, isAiModelConfigured, AiApiError } = AiClient;
+const getAiClientForTask = AiClient.getAiClientForTask || ((settings) => getAiClient(settings));
+const resolveAiTaskConfig = AiClient.resolveAiTaskConfig || ((settings, _taskId, defPrompt = '') => ({ prompt: defPrompt }));
+
+export const AI_REVIEW_FIX_SYSTEM = 'Ты — редактор книжных отзывов. Исправь в тексте ошибки, пунктуацию и неудачные формулировки. Сохрани смысл, стиль и примерную длину. Не добавляй от себя ничего. Верни ТОЛЬКО исправленный текст без пояснений.';
 import { esc, safeUrl, showToast, trackOverlay, untrackOverlay, makeCardKeyboardAccessible } from './utils.js'; // 🆕 v3.8.4: было из './app.js'; 🆕 P2-17: lifecycle оверлеев; 🆕 P2-18: keyboard карточек
 import { captureQuoteByPhoto } from './ocr.js';
 import { icon } from './icons.js';
@@ -427,15 +432,16 @@ function renderReviewFormBody(body, book) {
       } catch {
         settings = null;
       }
-      if (!isAiConfigured(settings)) { showToast('⚠️ AI не настроен: откройте Настройки → AI-провайдер', 'error'); return; }
-      if (!isAiModelConfigured(settings)) { showToast('⚠️ Выберите AI-модель в Настройках', 'error'); return; }
+      if (!isAiConfigured(settings, 'reviewFix')) { showToast('⚠️ AI не настроен: откройте Настройки → AI-провайдер', 'error'); return; }
+      if (!isAiModelConfigured(settings, 'reviewFix')) { showToast('⚠️ Выберите AI-модель в Настройках', 'error'); return; }
 
       aiFixBtn.disabled = true;
       aiStatusEl.textContent = '⏳ Исправляю текст...';
       try {
-        const content = await getAiClient(settings).complete({
+        const { prompt: sysPrompt } = resolveAiTaskConfig(settings, 'reviewFix', AI_REVIEW_FIX_SYSTEM);
+        const content = await getAiClientForTask(settings, 'reviewFix').complete({
           messages: [
-            { role: 'system', content: 'Ты — редактор книжных отзывов. Исправь в тексте ошибки, пунктуацию и неудачные формулировки. Сохрани смысл, стиль и примерную длину. Не добавляй от себя ничего. Верни ТОЛЬКО исправленный текст без пояснений.' },
+            { role: 'system', content: sysPrompt },
             { role: 'user', content: text },
           ],
           temperature: 0.3,

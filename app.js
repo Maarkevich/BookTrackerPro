@@ -56,7 +56,7 @@ import {
   deleteContentItem, updateContentStatus,
   platformIcon, CONTENT_TYPES, CONTENT_STATUSES
 } from './content.js';
-import { renderReviewsTab, openReviewForm, deleteReview } from './review.js';
+import { renderReviewsTab, openReviewForm, deleteReview, AI_REVIEW_FIX_SYSTEM } from './review.js';
 import { renderStatsTab, renderCalendarTab, getPrevStatsSub } from './stats.js';
 import {
   renderCollectionsList, renderCollectionDetail, openCollectionForm,
@@ -88,6 +88,14 @@ const {
   AI_PROVIDER_DEFAULT_ENDPOINTS
 } = AiClient;
 const AiApiError = AiClient.AiApiError || class AiApiError extends Error {};
+const getAiClientForTask = AiClient.getAiClientForTask || ((settings) => getAiClient(settings));
+const resolveAiTaskConfig = AiClient.resolveAiTaskConfig || ((settings, _taskId, defPrompt = '') => ({
+  profile: getActiveAiProfile(settings),
+  prompt: defPrompt,
+  isCustomPrompt: false,
+  isCustomModel: false,
+  isCustomProfile: false,
+}));
 const fetchPageViaWorker = AiClient.fetchPageViaWorker || (async () => {
   throw new AiApiError('AI-клиент устарел. Обновите приложение и повторите попытку.');
 });
@@ -119,7 +127,7 @@ export { esc, showToast, trackOverlay, untrackOverlay, formatPrice, convertToDef
 // 🔖 3.8.8: экспорт для тестов (прозрачное AI-превью, заполнение, обложки)
 export { openAiDataPreview, fillFormFromAi, attachAiCover, AI_BOOK_FIELDS_SYSTEM };
 // 🔖 3.9.1 этап 7: AI-отзыв (структура + раздельное применение частей)
-export { AI_REVIEW_SYSTEM, openAiReviewWriter };
+export { AI_REVIEW_SYSTEM, openAiReviewWriter, AI_TASK_DEFINITIONS };
 
 // ═══════════════════════════════════════════════
 //  СОСТОЯНИЕ
@@ -1265,8 +1273,8 @@ function renderEmptyBooks() {
 //  🔖 3.8.6: AI-РЕКОМЕНДАЦИИ (xKiro)
 // ═══════════════════════════════════════════════
 function openAiRecommendations() {
-  if (!isAiConfigured(S.settings)) { showToast('⚠️ AI не настроен: откройте Настройки → AI-провайдер', 'error'); return; }
-  if (!isAiModelConfigured(S.settings)) { showToast('⚠️ Выберите AI-модель в Настройках', 'error'); return; }
+  if (!isAiConfigured(S.settings, 'recommendations')) { showToast('⚠️ AI не настроен: откройте Настройки → AI-провайдер', 'error'); return; }
+  if (!isAiModelConfigured(S.settings, 'recommendations')) { showToast('⚠️ Выберите AI-модель в Настройках', 'error'); return; }
   const lib = S.books.filter(b => b.id !== '__no_book__');
   if (lib.length === 0) { showToast('⚠️ Сначала добавьте книги в библиотеку', 'error'); return; }
 
@@ -1406,9 +1414,10 @@ function openAiRecommendations() {
 
     resultsEl.innerHTML = '<div class="text-center text-muted text-small" style="padding:14px"><div class="spinner" style="margin:0 auto 8px;width:26px;height:26px"></div>Подбираю книги...</div>';
     try {
-      const system = 'Ты — рекомендатель книг. По книгам пользователя предложи 5 книг, которых НЕТ в его библиотеке. Верни ТОЛЬКО JSON без пояснений и markdown по схеме: {"recommendations":[{"title":"","author":"","genre":"","why":""}]}.' + (extra ? ' Учти пожелание: ' + extra : '');
+      const { prompt: baseRecPrompt } = resolveAiTaskConfig(S.settings, 'recommendations', AI_RECOMMENDATIONS_SYSTEM);
+      const system = baseRecPrompt + (extra ? ' Учти пожелание: ' + extra : '');
       const user = `Книги пользователя (контекст: ${scopeLabel}):\n${listText}`;
-      const content = await getAiClient(S.settings).complete({
+      const content = await getAiClientForTask(S.settings, 'recommendations').complete({
         messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
         json: true,
       });
@@ -2896,7 +2905,7 @@ export async function loadSourcePages(results, limit = 4) {
       continue;
     }
     try {
-      const env = await getAiClient(S.settings).fetchPage({ url });
+      const env = await getAiClientForTask(S.settings, 'parse').fetchPage({ url });
       const page = extractPage(env);
       const entry = buildSourceReportEntry(r, { page });
       report.push(entry);
@@ -2916,8 +2925,8 @@ async function handleAiBookSearch(fb, options = {}) {
   const resultsEl = fb.querySelector('#bf-ai-results');
   const previewOptions = options.previewOptions || {};
   if (!query) { showToast('⚠️ Введите запрос', 'error'); return; }
-  if (!isAiConfigured(S.settings)) { showToast('⚠️ AI не настроен: откройте Настройки → AI-провайдер', 'error'); return; }
-  if (!isAiModelConfigured(S.settings)) { showToast('⚠️ Выберите AI-модель в Настройках', 'error'); return; }
+  if (!isAiConfigured(S.settings, 'search')) { showToast('⚠️ AI не настроен: откройте Настройки → AI-провайдер', 'error'); return; }
+  if (!isAiModelConfigured(S.settings, 'search')) { showToast('⚠️ Выберите AI-модель в Настройках', 'error'); return; }
 
   // 🔖 3.8.8: ссылка http(s): обрабатывается через Microlink + AI-обогащение
   if (/^https?:\/\//i.test(query) || /^www\./i.test(query)) {
@@ -2930,7 +2939,8 @@ async function handleAiBookSearch(fb, options = {}) {
   try {
     const isIsbnQuery = /^\d{10,13}$/.test(cleanISBN(query));
     // Для ISBN ищем шире: каталоги и магазины часто дают разные поля и цены.
-    let results = await getAiClient(S.settings).search({ query, maxResults: 10 });
+    const { prompt: searchPrompt } = resolveAiTaskConfig(S.settings, 'search', AI_SEARCH_SYSTEM);
+    let results = await getAiClientForTask(S.settings, 'search').search({ query, maxResults: 10, systemPrompt: searchPrompt });
     // 🔖 3.9.1 §3B: поиск ограничиваем включёнными российскими источниками.
     results = filterSourceResults(results);
     // 🔖 3.9.6: exact ISBN и качество источника — выше; дубликаты убираются.
@@ -3076,7 +3086,8 @@ async function handleAiBookLinkFallback(fb, url, previewOptions = {}) {
     }
     if (!pseudo) {
       // Фолбэк: xKiro web-поиск по адресу страницы
-      const res = await getAiClient(S.settings).search({ query: url, maxResults: 3 });
+      const { prompt: searchPrompt } = resolveAiTaskConfig(S.settings, 'search', AI_SEARCH_SYSTEM);
+      const res = await getAiClientForTask(S.settings, 'search').search({ query: url, maxResults: 3, systemPrompt: searchPrompt });
       if (res.length === 0) throw new AiApiError('По ссылке ничего не найдено');
       pseudo = res[0];
     }
@@ -3433,6 +3444,49 @@ const AI_BOOK_FIELDS_SYSTEM = 'Ты — помощник книжного кат
  */
 const AI_REVIEW_SYSTEM = 'Ты — профессиональный книжный критик и редактор. Пользователь дал краткое мнение о книге и/или черновик отзыва. На основе КОНКРЕТНОЙ книги (автор, жанр, описание, темы, особенности) напиши развёрнутый, яркий, живой отзыв: погрузи читателя в атмосферу, отметь сильные стороны, уместно упомяни сюжет БЕЗ спойлеров развязки. Сохрани интонацию и оценку пользователя. Верни ТОЛЬКО JSON (без пояснений и markdown-ограждений) по схеме: {"text":"","pros":"","cons":"","recommendation":"","rating":0}. text — связный текст отзыва, 150–300 слов; pros — сильные стороны кратко, через запятую или короткими фразами; cons — слабые стороны или недостатки; recommendation — строго одна из строк: "Да, рекомендую", "Нет, не рекомендую", "С оговорками"; rating — целое число от 1 до 5. Если данных недостаточно — оставь соответствующее поле пустой строкой, а rating = 0. Не выдумывай факты о книге.';
 
+const AI_SEARCH_SYSTEM = 'Найди в интернете актуальные страницы книг на официальных сайтах издательств и книжных магазинов (eksmo.ru, ast.ru, mann-ivanov-ferber.ru, rosman.ru, litres.ru, chitai-gorod.ru, bookvoed.ru, rsl.ru). Верни ссылки и краткое описание найденного.';
+
+const AI_RECOMMENDATIONS_SYSTEM = 'Ты — рекомендатель книг. По книгам пользователя предложи 5 книг, которых НЕТ в его библиотеке. Верни ТОЛЬКО JSON без пояснений и markdown по схеме: {"recommendations":[{"title":"","author":"","genre":"","why":""}]}.';
+
+const AI_TASK_DEFINITIONS = [
+  {
+    id: 'search',
+    title: 'Веб-поиск книг в интернете',
+    desc: 'Поиск страниц книг в сети (OpenRouter web-search / xKiro).',
+    defaultPrompt: AI_SEARCH_SYSTEM,
+  },
+  {
+    id: 'parse',
+    title: 'Парсинг и нормализация страниц',
+    desc: 'Разбор HTML, JSON-LD, цен, обложек и разрешение конфликтов источников.',
+    defaultPrompt: AI_NORMALIZE_SYSTEM,
+  },
+  {
+    id: 'fill',
+    title: 'Заполнение карточки книги',
+    desc: 'Извлечение названия, автора, ISBN, серии, цены и описания из найденных результатов.',
+    defaultPrompt: AI_BOOK_FIELDS_SYSTEM,
+  },
+  {
+    id: 'recommendations',
+    title: 'Рекомендации книг',
+    desc: 'Подбор 5 новых книг по вашей библиотеке и пожеланиям.',
+    defaultPrompt: AI_RECOMMENDATIONS_SYSTEM,
+  },
+  {
+    id: 'review',
+    title: 'Написание развёрнутого отзыва',
+    desc: 'Генерация текста отзыва, плюсов, минусов, рекомендации и оценки.',
+    defaultPrompt: AI_REVIEW_SYSTEM,
+  },
+  {
+    id: 'reviewFix',
+    title: 'Редактирование текста отзыва',
+    desc: 'Исправление ошибок, пунктуации и формулировок в готовом тексте отзыва.',
+    defaultPrompt: AI_REVIEW_FIX_SYSTEM,
+  },
+];
+
 /** Сопоставляет свободный ответ AI с одной из допустимых рекомендаций. */
 function matchRecommendation(value) {
   const s = String(value || '').toLowerCase();
@@ -3517,8 +3571,9 @@ async function aiExtractBookFields(query, searchResult, extraHints = '') {
     return `Источник #${i + 1}:\nНазвание: ${r.title || ''}\nURL: ${r.url || ''}\nОписание: ${r.snippet || ''}\nИсточник: ${r.source || ''}${r.publicationDate ? '\nДата: ' + r.publicationDate : ''}${thumb}`;
   }).join('\n\n');
   const user = `Запрос: ${query}\n\nДанные веб-поиска (используй ВСЕ источники):\n${blocks}${extraHints ? '\n\nДополнительно: ' + extraHints : ''}`;
-  const content = await getAiClient(S.settings).complete({
-    messages: [{ role: 'system', content: AI_BOOK_FIELDS_SYSTEM }, { role: 'user', content: user }],
+  const { prompt: fillPrompt } = resolveAiTaskConfig(S.settings, 'fill', AI_BOOK_FIELDS_SYSTEM);
+  const content = await getAiClientForTask(S.settings, 'fill').complete({
+    messages: [{ role: 'system', content: fillPrompt }, { role: 'user', content: user }],
     temperature: 0.2,
     json: true,
   });
@@ -3556,8 +3611,9 @@ async function aiNormalizeBookFromSources({ query, pages = [], searchResults = [
   });
   const user = `Запрос: ${query}\n${queryIsbn ? `Запрошенный ISBN: ${queryIsbn}\n` : ''}\n` +
     `Данные (используй ВСЕ источники, каждый — отдельный источник):\n${blocks.join('\n\n')}`;
-  const content = await getAiClient(S.settings).complete({
-    messages: [{ role: 'system', content: AI_NORMALIZE_SYSTEM }, { role: 'user', content: user }],
+  const { prompt: parsePrompt } = resolveAiTaskConfig(S.settings, 'parse', AI_NORMALIZE_SYSTEM);
+  const content = await getAiClientForTask(S.settings, 'parse').complete({
+    messages: [{ role: 'system', content: parsePrompt }, { role: 'user', content: user }],
     temperature: 0.2,
     json: true,
   });
@@ -3688,8 +3744,8 @@ function askAiPrompt(question) {
 
 /** Главная точка входа для кнопки «✨ AI» на карточке книги. */
 async function fillBookViaAi(bookId) {
-  if (!isAiConfigured(S.settings)) { showToast('⚠️ AI не настроен: откройте Настройки → AI-провайдер', 'error'); return; }
-  if (!isAiModelConfigured(S.settings)) { showToast('⚠️ Выберите AI-модель в Настройках', 'error'); return; }
+  if (!isAiConfigured(S.settings, 'search')) { showToast('⚠️ AI не настроен: откройте Настройки → AI-провайдер', 'error'); return; }
+  if (!isAiModelConfigured(S.settings, 'search')) { showToast('⚠️ Выберите AI-модель в Настройках', 'error'); return; }
   const book = S.books.find(b => b.id === bookId);
   if (!book) return;
 
@@ -3703,7 +3759,8 @@ async function fillBookViaAi(bookId) {
   showToast('✨ Заполняю карточку через AI...', 'info');
   try {
     const hasFields = Boolean(book.title || book.author || book.genre || book.description || book.isbn);
-    const results = await getAiClient(S.settings).search({ query, maxResults: 3 });
+    const { prompt: searchPrompt } = resolveAiTaskConfig(S.settings, 'search', AI_SEARCH_SYSTEM);
+    const results = await getAiClientForTask(S.settings, 'search').search({ query, maxResults: 3, systemPrompt: searchPrompt });
     const top = results[0];
     if (!top) { showToast('⚠️ AI ничего не нашёл по этому запросу', 'error'); return; }
     const data = await aiExtractBookFields(query, top, hasFields ? JSON.stringify({
@@ -4319,8 +4376,10 @@ function fabAction(id) {
 
 /** 🔖 3.8.8: подменю «AI функции» из FAB. */
 function openAiFunctionsMenu() {
-  if (!isAiConfigured(S.settings)) { showToast('⚠️ AI не настроен: откройте Настройки → AI-провайдер', 'error'); return; }
-  if (!isAiModelConfigured(S.settings)) { showToast('⚠️ Выберите AI-модель в Настройках', 'error'); return; }
+  const hasAny = isAiConfigured(S.settings) || isAiConfigured(S.settings, 'recommendations') || isAiConfigured(S.settings, 'review');
+  const hasModel = isAiModelConfigured(S.settings) || isAiModelConfigured(S.settings, 'recommendations') || isAiModelConfigured(S.settings, 'review');
+  if (!hasAny) { showToast('⚠️ AI не настроен: откройте Настройки → AI-провайдер', 'error'); return; }
+  if (!hasModel) { showToast('⚠️ Выберите AI-модель в Настройках', 'error'); return; }
   const overlay = document.createElement('div');
   overlay.className = 'overlay';
   overlay.innerHTML = `
@@ -4418,8 +4477,8 @@ function openBookPicker(onPick, titleText = 'Выберите книгу') {
  * проверки и редактирования).
  */
 function openAiReviewWriter(book) {
-  if (!isAiConfigured(S.settings)) { showToast('⚠️ AI не настроен: откройте Настройки → AI-провайдер', 'error'); return; }
-  if (!isAiModelConfigured(S.settings)) { showToast('⚠️ Выберите AI-модель в Настройках', 'error'); return; }
+  if (!isAiConfigured(S.settings, 'review')) { showToast('⚠️ AI не настроен: откройте Настройки → AI-провайдер', 'error'); return; }
+  if (!isAiModelConfigured(S.settings, 'review')) { showToast('⚠️ Выберите AI-модель в Настройках', 'error'); return; }
   if (!book) return;
 
   const r = book.review || {};
@@ -4474,9 +4533,10 @@ function openAiReviewWriter(book) {
         r.recommendation ? `Текущая рекомендация: ${r.recommendation}` : '',
         r.rating ? `Текущая оценка: ${r.rating}` : '',
       ].filter(Boolean).join('\n');
-      const content = await getAiClient(S.settings).complete({
+      const { prompt: reviewPrompt } = resolveAiTaskConfig(S.settings, 'review', AI_REVIEW_SYSTEM);
+      const content = await getAiClientForTask(S.settings, 'review').complete({
         messages: [
-          { role: 'system', content: AI_REVIEW_SYSTEM },
+          { role: 'system', content: reviewPrompt },
           { role: 'user', content: `Краткое мнение пользователя: ${brief}${current ? '\n\n' + current : ''}\n\nДанные о книге:\n${context}` },
         ],
         temperature: 0.7,
@@ -4721,7 +4781,17 @@ function showDayContent(dateStr) {
 // ═══════════════════════════════════════════════
 function renderSettingsTab() {
   const s = S.settings;
+  const migratedAi = migrateAiSettings(s);
+  const aiProfiles = Array.isArray(migratedAi.ai?.profiles) && migratedAi.ai.profiles.length > 0
+    ? migratedAi.ai.profiles
+    : [getActiveAiProfile(s)];
   const aiSettings = getActiveAiProfile(s);
+  const aiCorsProxy = migratedAi.ai?.corsProxyUrl || '';
+  const aiTasks = migratedAi.ai?.tasks || {};
+  const customTasksCount = AI_TASK_DEFINITIONS.filter((t) => {
+    const cfg = aiTasks[t.id];
+    return cfg && (cfg.profileId || cfg.model || cfg.prompt);
+  }).length;
   const mc = DOM.mainContent;
   mc.innerHTML = `
     <div class="settings-section">
@@ -4778,16 +4848,31 @@ function renderSettingsTab() {
       <div class="mt-8"><button id="set-microlink-clear" class="btn-secondary">Очистить кеш превью</button></div>
     </div>
     <div class="settings-section">
-      <h3>${icon('sparkles', 15)} AI-провайдер <span class="badge">заполнение · отзывы · рекомендации</span></h3>
-      <p class="hint">Поддерживаются xKiro, Anthropic (Claude), Google Gemini, Ollama/LM Studio и любой OpenAI-compatible endpoint. Ключи хранятся локально в IndexedDB и не попадают в экспорт данных.</p>
+      <h3>${icon('sparkles', 15)} AI-провайдеры и агенты <span class="badge">OpenRouter · Gemini · Claude · xKiro</span></h3>
+      <p class="hint">Можно подключить несколько провайдеров (профилей) и назначить разные модели и промпты для каждой функции ИИ. Ключи хранятся локально в IndexedDB и не попадают в экспорт.</p>
+      <div class="form-group">
+        <label>Активный профиль</label>
+        <div class="flex gap-8" style="flex-wrap:wrap;align-items:center">
+          <select id="set-ai-profile-select" style="flex:1;min-width:160px">
+            ${aiProfiles.map((p) => `<option value="${escAttr(p.id)}" ${p.id === aiSettings.id ? 'selected' : ''}>${esc(p.name || p.provider || p.id)}</option>`).join('')}
+          </select>
+          <button type="button" id="set-ai-profile-add" class="btn-secondary" style="width:auto">＋ Профиль</button>
+          <button type="button" id="set-ai-profile-del" class="btn-secondary" style="width:auto" ${aiProfiles.length <= 1 ? 'disabled' : ''}>Удалить</button>
+        </div>
+      </div>
+      <div class="form-group">
+        <label>Название профиля</label>
+        <input type="text" id="set-ai-profile-name" value="${escAttr(aiSettings.name || '')}" placeholder="Например: OpenRouter" autocomplete="off"/>
+      </div>
       <div class="form-group">
         <label>Провайдер</label>
         <select id="set-ai-provider">
+          <option value="openrouter" ${aiSettings.provider === 'openrouter' ? 'selected' : ''}>OpenRouter</option>
           <option value="xkiro" ${aiSettings.provider === 'xkiro' ? 'selected' : ''}>xKiro</option>
           <option value="openai-compatible" ${aiSettings.provider === 'openai-compatible' ? 'selected' : ''}>OpenAI-compatible</option>
-          <option value="ollama" ${aiSettings.provider === 'ollama' ? 'selected' : ''}>Ollama (локально)</option>
           <option value="anthropic" ${aiSettings.provider === 'anthropic' ? 'selected' : ''}>Anthropic (Claude)</option>
           <option value="gemini" ${aiSettings.provider === 'gemini' ? 'selected' : ''}>Google Gemini</option>
+          <option value="ollama" ${aiSettings.provider === 'ollama' ? 'selected' : ''}>Ollama (локально)</option>
         </select>
       </div>
       <div class="form-group">
@@ -4796,20 +4881,73 @@ function renderSettingsTab() {
       </div>
       <div class="form-group">
         <label>Endpoint</label>
-        <input type="url" id="set-ai-endpoint" value="${escAttr(aiSettings.endpoint === AI_BASE && aiSettings.provider === 'xkiro' ? '' : aiSettings.endpoint || '')}" placeholder="https://api.example.com или http://localhost:11434" autocomplete="off" spellcheck="false"/>
-        <div class="form-hint" id="set-ai-endpoint-hint">Для xKiro из браузера обычно нужен CORS-прокси. Для Ollama используется локальный endpoint.</div>
+        <input type="url" id="set-ai-endpoint" value="${escAttr(aiSettings.endpoint === AI_BASE && aiSettings.provider === 'xkiro' ? '' : aiSettings.endpoint || '')}" placeholder="https://openrouter.ai/api/v1" autocomplete="off" spellcheck="false"/>
+        <div class="form-hint" id="set-ai-endpoint-hint">Для OpenRouter используется https://openrouter.ai/api/v1.</div>
       </div>
       <div class="form-group">
-        <label>Модель</label>
+        <label>Модель по умолчанию</label>
         <input type="text" id="set-ai-model-input" value="${escAttr(aiSettings.model || '')}" placeholder="Введите ID модели вручную" autocomplete="off" spellcheck="false"/>
         <select id="set-ai-model" disabled><option value="">— загрузите список моделей или введите ID —</option></select>
       </div>
-      <div class="flex gap-8" style="flex-wrap:wrap">
+      <div class="form-group">
+        <label>URL CORS-прокси (Cloudflare Worker) <span class="badge">для /fetch и /proxy</span></label>
+        <input type="url" id="set-ai-cors-proxy" value="${escAttr(aiCorsProxy)}" placeholder="https://ваш-воркер.workers.dev" autocomplete="off" spellcheck="false"/>
+        <div class="form-hint">Используется для загрузки страниц книжных сайтов (ЛитРес, Эксмо, АСТ и др.) и для проксирования любых AI-провайдеров без CORS.</div>
+      </div>
+      <label class="ai-proxy-check">
+        <input type="checkbox" id="set-ai-use-proxy" ${aiSettings.useProxy ? 'checked' : ''}/>
+        <span>Отправлять запросы этого профиля через CORS-прокси (/proxy)</span>
+      </label>
+      <div class="flex gap-8 mt-8" style="flex-wrap:wrap">
         <button id="set-ai-load" class="btn-secondary">Загрузить список моделей</button>
         <button id="set-ai-test" class="btn-secondary">Проверить подключение</button>
         <button id="set-ai-clear" class="btn-secondary">Очистить ключ</button>
       </div>
       <span id="set-ai-status" class="status-text"></span>
+
+      <details id="set-ai-tasks-details" class="ai-tasks-details mt-16">
+        <summary>
+          Сценарии ИИ: модели и промпты по функциям
+          <span class="badge" id="set-ai-tasks-badge">${customTasksCount > 0 ? `настроено: ${customTasksCount}` : 'по умолчанию'}</span>
+        </summary>
+        <p class="hint mt-8">Для каждой функции можно назначить отдельного провайдера, модель и системный промпт. Пустое поле модели или профиля использует активный профиль по умолчанию.</p>
+        <div id="set-ai-tasks-list" class="ai-tasks-list">
+          ${AI_TASK_DEFINITIONS.map((task) => {
+            const cfg = aiTasks[task.id] || {};
+            const hasCustom = Boolean(cfg.profileId || cfg.model || cfg.prompt);
+            return `
+              <div class="ai-task-card" data-ai-task="${task.id}">
+                <div class="ai-task-header">
+                  <div>
+                    <div class="ai-task-title">${esc(task.title)}</div>
+                    <div class="ai-task-desc">${esc(task.desc)}</div>
+                  </div>
+                  <span class="badge ai-task-badge" data-ai-task-badge="${task.id}">${hasCustom ? 'свои настройки' : 'по умолчанию'}</span>
+                </div>
+                <div class="form-group mt-8">
+                  <label>Профиль провайдера</label>
+                  <select data-ai-task-profile="${task.id}">
+                    <option value="">— Активный по умолчанию —</option>
+                    ${aiProfiles.map((p) => `<option value="${escAttr(p.id)}" ${cfg.profileId === p.id ? 'selected' : ''}>${esc(p.name || p.provider || p.id)}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="form-group">
+                  <label>Модель для этой функции</label>
+                  <input type="text" data-ai-task-model="${task.id}" value="${escAttr(cfg.model || '')}" placeholder="Модель профиля по умолчанию" autocomplete="off" spellcheck="false"/>
+                  <select data-ai-task-model-select="${task.id}" disabled><option value="">— выберите из загруженных моделей —</option></select>
+                </div>
+                <div class="form-group">
+                  <div class="ai-task-prompt-head">
+                    <label>Системный промпт</label>
+                    <button type="button" class="btn-secondary btn-small" data-ai-task-reset="${task.id}" style="width:auto;padding:3px 8px;font-size:.75rem">Сбросить</button>
+                  </div>
+                  <textarea rows="3" class="ai-task-prompt" data-ai-task-prompt="${task.id}">${esc(cfg.prompt || task.defaultPrompt)}</textarea>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>
+      </details>
     </div>
     <div class="settings-section">
       <h3>${icon('bookClosed', 15)} ЛитРес API <span class="badge">опционально</span></h3>
@@ -4866,7 +5004,7 @@ function renderSettingsTab() {
     </div>
     <div class="settings-section">
       <h3>${icon('gear', 15)} О приложении</h3>
-      <p class="hint">Book Tracker Pro v3.9.8 · Трекер книг для бук-блогера · Работает оффлайн</p>
+      <p class="hint">Book Tracker Pro v3.9.9 · Трекер книг для бук-блогера · Работает оффлайн</p>
     </div>
   `;
 
@@ -4995,21 +5133,27 @@ function renderSettingsTab() {
     showToast('🗑️ Кеш превью очищен', 'info');
   });
 
-  // ── Provider-agnostic AI settings ──────────────────────────────────
+  // ── Provider-agnostic AI settings & per-task routing ──────────────────
   const activeAi = getActiveAiProfile(S.settings);
+  const aiProfileSelect = mc.querySelector('#set-ai-profile-select');
+  const aiProfileName = mc.querySelector('#set-ai-profile-name');
   const aiProvider = mc.querySelector('#set-ai-provider');
   const aiKey = mc.querySelector('#set-ai-key');
   const aiEndpoint = mc.querySelector('#set-ai-endpoint');
   const aiModelInput = mc.querySelector('#set-ai-model-input');
   const aiModelSelect = mc.querySelector('#set-ai-model');
+  const aiCorsProxyInput = mc.querySelector('#set-ai-cors-proxy');
+  const aiUseProxyCheck = mc.querySelector('#set-ai-use-proxy');
   const aiStatus = () => mc.querySelector('#set-ai-status');
+
   if (aiProvider) aiProvider.value = activeAi.provider;
   if (aiKey) aiKey.value = activeAi.apiKey;
   if (aiEndpoint) aiEndpoint.value = activeAi.endpoint === AI_BASE && activeAi.provider === 'xkiro' ? '' : activeAi.endpoint;
   if (aiModelInput) aiModelInput.value = activeAi.model;
 
-  const currentProvider = () => aiProvider?.value || 'xkiro';
+  const currentProvider = () => aiProvider?.value || 'openrouter';
   const providerNames = {
+    openrouter: 'OpenRouter',
     xkiro: 'xKiro',
     'openai-compatible': 'OpenAI-compatible',
     ollama: 'Ollama',
@@ -5018,17 +5162,46 @@ function renderSettingsTab() {
   };
   const providerDefaultEndpoint = (provider) =>
     AI_PROVIDER_DEFAULT_ENDPOINTS?.[provider] || (provider === 'ollama' ? 'http://localhost:11434' : '');
+
+  const _loadedModelsByProfile = new Map();
+
+  const populateTaskModelDropdowns = () => {
+    const curProfiles = Array.isArray(S.settings.ai?.profiles) ? S.settings.ai.profiles : [];
+    const activeId = S.settings.ai?.activeProfileId || curProfiles[0]?.id || 'default';
+    AI_TASK_DEFINITIONS.forEach((task) => {
+      const sel = mc.querySelector(`[data-ai-task-model-select="${task.id}"]`);
+      const inp = mc.querySelector(`[data-ai-task-model="${task.id}"]`);
+      const profSel = mc.querySelector(`[data-ai-task-profile="${task.id}"]`);
+      if (!sel || !inp) return;
+      const pid = (profSel?.value || '').trim() || activeId;
+      const models = _loadedModelsByProfile.get(pid) || [];
+      if (models.length === 0) {
+        sel.disabled = true;
+        sel.innerHTML = '<option value="">— загрузите модели выбранного профиля —</option>';
+        return;
+      }
+      sel.disabled = false;
+      sel.innerHTML = '<option value="">— модель профиля по умолчанию —</option>' + models.map((m) =>
+        `<option value="${escAttr(m.id)}">${esc(m.id)}${m.tier ? ' · ' + esc(m.tier) : ''}</option>`
+      ).join('');
+      if (inp.value && models.some((m) => m.id === inp.value)) sel.value = inp.value;
+    });
+  };
+
   const setProfile = (changes = {}) => {
     const provider = currentProvider();
     const existing = getActiveAiProfile(S.settings);
+    const corsProxyUrl = aiCorsProxyInput?.value.trim().replace(/\/+$/, '') || '';
     const profile = {
       ...existing,
       id: existing.id || 'default',
-      name: providerNames[provider] || provider || 'AI',
+      name: aiProfileName?.value.trim() || providerNames[provider] || provider || 'AI',
       provider,
       apiKey: aiKey?.value.trim() || '',
       endpoint: aiEndpoint?.value.trim().replace(/\/+$/, '') || undefined,
       model: aiModelInput?.value.trim() || '',
+      useProxy: Boolean(aiUseProxyCheck?.checked),
+      proxyUrl: corsProxyUrl || undefined,
       ...changes,
     };
     const profiles = Array.isArray(S.settings.ai?.profiles) ? [...S.settings.ai.profiles] : [];
@@ -5036,9 +5209,11 @@ function renderSettingsTab() {
     if (index >= 0) profiles[index] = profile;
     else profiles.push(profile);
     S.settings.ai = {
-      ...(S.settings.ai || {}), activeProfileId: profile.id, profiles,
+      ...(S.settings.ai || {}),
+      activeProfileId: profile.id,
+      corsProxyUrl,
+      profiles,
     };
-    // Keep legacy values in sync for old application versions and old code.
     if (provider === 'xkiro') {
       S.settings.xkiroApiKey = profile.apiKey;
       S.settings.xkiroModel = profile.model;
@@ -5052,18 +5227,22 @@ function renderSettingsTab() {
     const isOllama = provider === 'ollama';
     if (mc.querySelector('#set-ai-key-badge')) mc.querySelector('#set-ai-key-badge').textContent = isOllama ? 'не нужен для Ollama' : 'хранится локально';
     if (aiKey) { aiKey.disabled = isOllama; aiKey.placeholder = isOllama ? 'Для Ollama ключ не нужен' : 'API-ключ провайдера'; }
-    if (aiEndpoint) aiEndpoint.placeholder = provider === 'xkiro' ? 'https://api.xkiro.com или URL прокси'
-      : provider === 'ollama' ? 'http://localhost:11434'
-        : provider === 'anthropic' ? 'https://api.anthropic.com'
-          : provider === 'gemini' ? 'https://generativelanguage.googleapis.com'
-            : 'https://api.example.com';
+    if (aiEndpoint) aiEndpoint.placeholder = provider === 'openrouter' ? 'https://openrouter.ai/api/v1'
+      : provider === 'xkiro' ? 'https://api.xkiro.com или URL прокси'
+        : provider === 'ollama' ? 'http://localhost:11434'
+          : provider === 'anthropic' ? 'https://api.anthropic.com'
+            : provider === 'gemini' ? 'https://generativelanguage.googleapis.com'
+              : 'https://api.example.com';
     const hint = mc.querySelector('#set-ai-endpoint-hint');
-    if (hint) hint.textContent = provider === 'xkiro'
-      ? 'Для xKiro из браузера обычно нужен CORS-прокси. Пустой endpoint использует api.xkiro.com.'
-      : isOllama ? 'Ollama работает локально на этом устройстве. На мобильном устройстве endpoint может быть недоступен.'
-        : provider === 'anthropic' ? 'Пустой endpoint использует api.anthropic.com. Запросы из браузера отправляются с официальным заголовком Anthropic.'
-          : provider === 'gemini' ? 'Пустой endpoint использует generativelanguage.googleapis.com. Ключ передаётся заголовком, не в URL.'
-            : 'Endpoint должен поддерживать OpenAI-compatible /v1/models и /v1/chat/completions.';
+    if (hint) hint.textContent = provider === 'openrouter'
+      ? 'OpenRouter работает напрямую или через ваш CORS-прокси. Поддерживает веб-поиск и сотни моделей.'
+      : provider === 'xkiro'
+        ? 'Для xKiro из браузера обычно нужен CORS-прокси. Пустой endpoint использует api.xkiro.com.'
+        : isOllama ? 'Ollama работает локально на этом устройстве. На мобильном устройстве endpoint может быть недоступен.'
+          : provider === 'anthropic' ? 'Пустой endpoint использует api.anthropic.com (или включите CORS-прокси).'
+            : provider === 'gemini' ? 'Пустой endpoint использует generativelanguage.googleapis.com. Ключ передаётся заголовком.'
+              : 'Endpoint должен поддерживать OpenAI-compatible /v1/models и /v1/chat/completions.';
+    if (aiUseProxyCheck) aiUseProxyCheck.disabled = isOllama;
   };
   updateAiHints();
 
@@ -5082,11 +5261,13 @@ function renderSettingsTab() {
         aiModelSelect.innerHTML = '<option value="">— модели не найдены —</option>';
         return;
       }
+      _loadedModelsByProfile.set(profile.id, models);
       aiModelSelect.disabled = false;
       aiModelSelect.innerHTML = '<option value="">— выберите модель —</option>' + models.map((m) =>
         `<option value="${escAttr(m.id)}">${esc(m.id)}${m.tier ? ' · ' + esc(m.tier) : ''}${m.description ? ' — ' + esc(m.description.slice(0, 60)) : ''}</option>`
       ).join('');
       if (profile.model && models.some((model) => model.id === profile.model)) aiModelSelect.value = profile.model;
+      populateTaskModelDropdowns();
       status.textContent = `✅ Доступно моделей: ${models.length}`;
     } catch (error) {
       aiModelSelect.innerHTML = '<option value="">— список недоступен —</option>';
@@ -5094,24 +5275,65 @@ function renderSettingsTab() {
     }
   };
 
+  aiProfileSelect?.addEventListener('change', async () => {
+    const nextId = aiProfileSelect.value;
+    S.settings.ai = { ...(S.settings.ai || {}), activeProfileId: nextId };
+    await saveAppSettings();
+    renderSettingsTab();
+  });
+  bind('#set-ai-profile-add', async () => {
+    const profiles = Array.isArray(S.settings.ai?.profiles) ? [...S.settings.ai.profiles] : [getActiveAiProfile(S.settings)];
+    const newId = 'ai_' + Date.now().toString(36);
+    profiles.push({
+      id: newId,
+      name: `Профиль ${profiles.length + 1}`,
+      provider: 'openrouter',
+      endpoint: AI_PROVIDER_DEFAULT_ENDPOINTS.openrouter,
+      apiKey: '',
+      model: '',
+      useProxy: false,
+    });
+    S.settings.ai = { ...(S.settings.ai || {}), activeProfileId: newId, profiles };
+    await saveAppSettings();
+    renderSettingsTab();
+  });
+  bind('#set-ai-profile-del', async () => {
+    const profiles = Array.isArray(S.settings.ai?.profiles) ? [...S.settings.ai.profiles] : [];
+    if (profiles.length <= 1) return;
+    const curId = S.settings.ai?.activeProfileId;
+    const nextProfiles = profiles.filter((p) => p.id !== curId);
+    const nextTasks = { ...(S.settings.ai?.tasks || {}) };
+    for (const k of Object.keys(nextTasks)) {
+      if (nextTasks[k]?.profileId === curId) nextTasks[k] = { ...nextTasks[k], profileId: '' };
+    }
+    S.settings.ai = { ...(S.settings.ai || {}), activeProfileId: nextProfiles[0].id, profiles: nextProfiles, tasks: nextTasks };
+    await saveAppSettings();
+    renderSettingsTab();
+  });
+
   aiProvider?.addEventListener('change', async () => {
     const provider = currentProvider();
     const knownDefaults = new Set([
-      '', AI_BASE, 'http://localhost:11434',
+      '', AI_BASE, 'https://openrouter.ai/api/v1', 'http://localhost:11434',
       'https://api.anthropic.com', 'https://generativelanguage.googleapis.com',
     ]);
     const current = aiEndpoint?.value.trim().replace(/\/+$/, '') || '';
     if (aiEndpoint && knownDefaults.has(current)) {
       const next = providerDefaultEndpoint(provider);
-      // Для xKiro пустое поле означает api.xkiro.com — оставляем его пустым.
       aiEndpoint.value = next && next !== AI_BASE ? next : '';
+    }
+    if (aiProfileName && Object.values(providerNames).includes(aiProfileName.value.trim())) {
+      aiProfileName.value = providerNames[provider] || provider;
     }
     setProfile();
     updateAiHints();
     await saveAppSettings();
   });
+  aiProfileName?.addEventListener('change', async () => { setProfile(); await saveAppSettings(); renderSettingsTab(); });
   aiKey?.addEventListener('change', async () => { setProfile(); await saveAppSettings(); });
   aiEndpoint?.addEventListener('change', async () => { setProfile(); await saveAppSettings(); });
+  aiCorsProxyInput?.addEventListener('change', async () => { setProfile(); await saveAppSettings(); });
+  aiUseProxyCheck?.addEventListener('change', async () => { setProfile(); await saveAppSettings(); });
   aiModelInput?.addEventListener('change', async () => { setProfile(); await saveAppSettings(); });
   aiModelSelect?.addEventListener('change', async () => {
     if (aiModelSelect.value) aiModelInput.value = aiModelSelect.value;
@@ -5138,6 +5360,67 @@ function renderSettingsTab() {
     await saveAppSettings();
     aiStatus().textContent = '🗑️ Ключ удалён';
     showToast('🗑️ AI-ключ удалён', 'info');
+  });
+
+  // ── Per-task AI models & prompts ─────────────────────────────────────
+  const updateTaskBadges = () => {
+    const tasks = S.settings.ai?.tasks || {};
+    let count = 0;
+    AI_TASK_DEFINITIONS.forEach((t) => {
+      const cfg = tasks[t.id] || {};
+      const custom = Boolean(cfg.profileId || cfg.model || cfg.prompt);
+      if (custom) count++;
+      const badge = mc.querySelector(`[data-ai-task-badge="${t.id}"]`);
+      if (badge) badge.textContent = custom ? 'свои настройки' : 'по умолчанию';
+    });
+    const summaryBadge = mc.querySelector('#set-ai-tasks-badge');
+    if (summaryBadge) summaryBadge.textContent = count > 0 ? `настроено: ${count}` : 'по умолчанию';
+  };
+  const saveTaskField = async (taskId, patch) => {
+    const prev = S.settings.ai?.tasks?.[taskId] || {};
+    const next = { ...prev, ...patch };
+    const nextTasks = { ...(S.settings.ai?.tasks || {}), [taskId]: next };
+    S.settings.ai = { ...(S.settings.ai || {}), tasks: nextTasks };
+    updateTaskBadges();
+    await saveAppSettings();
+  };
+  AI_TASK_DEFINITIONS.forEach((task) => {
+    const profSel = mc.querySelector(`[data-ai-task-profile="${task.id}"]`);
+    const modelInp = mc.querySelector(`[data-ai-task-model="${task.id}"]`);
+    const modelSel = mc.querySelector(`[data-ai-task-model-select="${task.id}"]`);
+    const promptEl = mc.querySelector(`[data-ai-task-prompt="${task.id}"]`);
+    const resetBtn = mc.querySelector(`[data-ai-task-reset="${task.id}"]`);
+
+    profSel?.addEventListener('change', async () => {
+      await saveTaskField(task.id, { profileId: profSel.value });
+      populateTaskModelDropdowns();
+      const pid = profSel.value || S.settings.ai?.activeProfileId;
+      if (pid && !_loadedModelsByProfile.has(pid)) {
+        const prof = (S.settings.ai?.profiles || []).find((p) => p.id === pid);
+        if (prof && (prof.apiKey || prof.provider === 'ollama')) {
+          try {
+            const list = await getAiClient(prof).listModels();
+            if (list.length) { _loadedModelsByProfile.set(pid, list); populateTaskModelDropdowns(); }
+          } catch { /* ignore */ }
+        }
+      }
+    });
+    modelInp?.addEventListener('change', async () => {
+      await saveTaskField(task.id, { model: modelInp.value.trim() });
+    });
+    modelSel?.addEventListener('change', async () => {
+      if (modelSel.value && modelInp) modelInp.value = modelSel.value;
+      await saveTaskField(task.id, { model: modelInp ? modelInp.value.trim() : modelSel.value });
+    });
+    promptEl?.addEventListener('change', async () => {
+      const val = promptEl.value.trim();
+      await saveTaskField(task.id, { prompt: val === task.defaultPrompt ? '' : val });
+    });
+    resetBtn?.addEventListener('click', async () => {
+      if (promptEl) promptEl.value = task.defaultPrompt;
+      await saveTaskField(task.id, { prompt: '' });
+      showToast('↺ Промпт сброшен к стандартному', 'info');
+    });
   });
 
   // Автозагрузка моделей для уже настроенного профиля. Ollama может работать без ключа.

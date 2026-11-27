@@ -33,20 +33,32 @@ export const AI_MODELS_MODALITY = 'chat'; // модели, доступные д
 /** Возможности провайдеров. Отсутствующая возможность не должна считаться ошибкой сети. */
 export const AI_PROVIDER_CAPABILITIES = Object.freeze({
   xkiro: Object.freeze({ models: true, chat: true, json: true, search: true, pageFetch: true }),
-  'openai-compatible': Object.freeze({ models: true, chat: true, json: true, search: false, pageFetch: false }),
+  openrouter: Object.freeze({ models: true, chat: true, json: true, search: true, pageFetch: true }),
+  'openai-compatible': Object.freeze({ models: true, chat: true, json: true, search: false, pageFetch: true }),
   ollama: Object.freeze({ models: true, chat: true, json: true, search: false, pageFetch: false }),
-  anthropic: Object.freeze({ models: true, chat: true, json: false, search: false, pageFetch: false }),
-  gemini: Object.freeze({ models: true, chat: true, json: true, search: false, pageFetch: false }),
+  anthropic: Object.freeze({ models: true, chat: true, json: false, search: false, pageFetch: true }),
+  gemini: Object.freeze({ models: true, chat: true, json: true, search: false, pageFetch: true }),
   'custom-http': Object.freeze({ models: false, chat: true, json: false, search: false, pageFetch: false }),
 });
 
 /** Endpoint по умолчанию для провайдеров с собственным API-протоколом. */
 export const AI_PROVIDER_DEFAULT_ENDPOINTS = Object.freeze({
   xkiro: AI_BASE,
+  openrouter: 'https://openrouter.ai/api/v1',
   ollama: 'http://localhost:11434',
   anthropic: 'https://api.anthropic.com',
   gemini: 'https://generativelanguage.googleapis.com',
 });
+
+/** Идентификаторы всех сценариев использования ИИ в приложении. */
+export const AI_TASK_IDS = Object.freeze([
+  'search',
+  'parse',
+  'fill',
+  'recommendations',
+  'review',
+  'reviewFix',
+]);
 
 /** Ошибка вызова AI API с «дружелюбным» текстом для UI. */
 export class AiApiError extends Error {
@@ -150,6 +162,7 @@ async function requestJson(url, { method = 'GET', apiKey, body } = {}) {
 function providerLabel(provider) {
   const labels = {
     xkiro: 'xKiro',
+    openrouter: 'OpenRouter',
     'openai-compatible': 'OpenAI-compatible',
     ollama: 'Ollama',
     anthropic: 'Anthropic',
@@ -206,19 +219,37 @@ function providerHeaders(profile, hasBody = false) {
   } else if (profile.apiKey) {
     headers.Authorization = `Bearer ${profile.apiKey}`;
   }
+  if (provider === 'openrouter') {
+    headers['HTTP-Referer'] = (typeof location !== 'undefined' && location?.origin)
+      ? location.origin : 'https://maarkevich.github.io/BookTrackerPro/';
+    headers['X-Title'] = 'BookTrackerPro';
+  }
   return headers;
+}
+
+function buildProxyFetchTarget(profile, targetUrl) {
+  const proxyUrl = normalizeProviderBase(profile?.proxyUrl || '', '');
+  const provider = profile?.provider || 'openai-compatible';
+  if (!profile?.useProxy || !proxyUrl || provider === 'ollama') {
+    return { fetchUrl: targetUrl, extraHeaders: {} };
+  }
+  return {
+    fetchUrl: `${proxyUrl}/proxy`,
+    extraHeaders: { 'X-Target-Url': targetUrl },
+  };
 }
 
 async function requestProviderJson(profile, path, {
   method = 'GET', body, operation = 'request', signal,
 } = {}) {
   const provider = profile.provider || 'openai-compatible';
-  const url = providerEndpoint(profile.endpoint, path);
+  const targetUrl = providerEndpoint(profile.endpoint, path);
+  const { fetchUrl, extraHeaders } = buildProxyFetchTarget(profile, targetUrl);
   let response;
   try {
-    response = await fetch(url, {
+    response = await fetch(fetchUrl, {
       method,
-      headers: providerHeaders(profile, body !== undefined),
+      headers: { ...providerHeaders(profile, body !== undefined), ...extraHeaders },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal,
     });
@@ -471,22 +502,43 @@ export function getActiveAiProfile(settings) {
  * Удаляет секреты из AI-профилей перед экспортом. Модель, endpoint и
  * capabilities переносимы; apiKey/auth/headers никогда не экспортируются.
  */
+function sanitizeTasksForExport(tasks) {
+  if (!tasks || typeof tasks !== 'object' || Array.isArray(tasks)) return undefined;
+  const out = {};
+  for (const taskId of AI_TASK_IDS) {
+    const t = tasks[taskId];
+    if (!t || typeof t !== 'object' || Array.isArray(t)) continue;
+    const safeTask = {};
+    for (const key of ['profileId', 'model', 'prompt']) {
+      if (typeof t[key] === 'string' && t[key].trim()) safeTask[key] = t[key];
+    }
+    if (Object.keys(safeTask).length > 0) out[taskId] = safeTask;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 export function sanitizeAiSettingsForExport(settings) {
   const migrated = migrateAiSettings(settings);
   const profiles = migrated?.ai?.profiles;
-  if (!Array.isArray(profiles) || profiles.length === 0) return undefined;
-  return {
-    activeProfileId: migrated.ai.activeProfileId,
-    profiles: profiles.map((profile) => {
+  const corsProxyUrl = typeof migrated?.ai?.corsProxyUrl === 'string' ? migrated.ai.corsProxyUrl : '';
+  const tasks = sanitizeTasksForExport(migrated?.ai?.tasks);
+  if ((!Array.isArray(profiles) || profiles.length === 0) && !corsProxyUrl && !tasks) return undefined;
+  const out = {};
+  if (migrated?.ai?.activeProfileId) out.activeProfileId = migrated.ai.activeProfileId;
+  if (corsProxyUrl) out.corsProxyUrl = corsProxyUrl;
+  if (Array.isArray(profiles) && profiles.length > 0) {
+    out.profiles = profiles.map((profile) => {
       // Явный allowlist профиля: нельзя экспортировать неизвестные будущие
       // поля, которые могут оказаться секретами (password/token/headers и т.п.).
       const safeProfile = {};
-      for (const key of ['id', 'name', 'provider', 'endpoint', 'model', 'options', 'endpoints']) {
+      for (const key of ['id', 'name', 'provider', 'endpoint', 'model', 'useProxy', 'proxyUrl', 'options', 'endpoints']) {
         if (key in profile) safeProfile[key] = profile[key];
       }
       return safeProfile;
-    }),
-  };
+    });
+  }
+  if (tasks) out.tasks = tasks;
+  return out;
 }
 
 /** Сливает импортированные AI-профили с локальными, сохраняя локальные ключи. */
@@ -508,7 +560,19 @@ export function mergeAiSettings(localSettings, importedSettings) {
   });
   const activeProfileId = profiles.some((profile) => profile.id === imported.ai.activeProfileId)
     ? imported.ai.activeProfileId : (local.ai?.activeProfileId || profiles[0].id);
-  return { ...local, ai: { ...local.ai, ...imported.ai, activeProfileId, profiles } };
+  const mergedTasks = { ...(local.ai?.tasks || {}), ...(imported.ai?.tasks || {}) };
+  const corsProxyUrl = imported.ai?.corsProxyUrl || local.ai?.corsProxyUrl || '';
+  return {
+    ...local,
+    ai: {
+      ...local.ai,
+      ...imported.ai,
+      activeProfileId,
+      profiles,
+      ...(corsProxyUrl ? { corsProxyUrl } : {}),
+      ...(Object.keys(mergedTasks).length > 0 ? { tasks: mergedTasks } : {}),
+    },
+  };
 }
 
 /** Преобразует старые xkiro* настройки в единый профиль без изменения IndexedDB. */
@@ -516,13 +580,101 @@ export function normalizeAiProfile(profileOrSettings) {
   const profile = profileFromSettings(profileOrSettings) || profileOrSettings || {};
   const provider = String(profile.provider || (profileOrSettings?.provider ? profileOrSettings.provider : 'xkiro')).toLowerCase();
   const endpoint = profile.endpoint || profile.baseUrl || AI_PROVIDER_DEFAULT_ENDPOINTS[provider] || '';
+  const globalProxy = typeof profileOrSettings?.ai?.corsProxyUrl === 'string'
+    ? profileOrSettings.ai.corsProxyUrl : '';
   return {
     ...profile,
     provider,
     endpoint: normalizeProviderBase(endpoint, ''),
     apiKey: String(profile.apiKey || ''),
     model: String(profile.model || ''),
+    proxyUrl: normalizeProviderBase(profile.proxyUrl || globalProxy || '', ''),
+    useProxy: Boolean(profile.useProxy),
   };
+}
+
+/**
+ * Разрешает профиль, модель и системный промпт для конкретного сценария (search/parse/fill/recommendations/review/reviewFix).
+ */
+export function resolveAiTaskConfig(settings, taskId, defaultPrompt = '') {
+  const migrated = migrateAiSettings(settings || {});
+  const taskCfg = migrated?.ai?.tasks?.[taskId] || {};
+  const profiles = Array.isArray(migrated?.ai?.profiles) ? migrated.ai.profiles : [];
+  const chosenProfile = (taskCfg.profileId && profiles.find((p) => p?.id === taskCfg.profileId)) || null;
+  const baseProfile = chosenProfile
+    ? normalizeAiProfile({ ...chosenProfile, proxyUrl: chosenProfile.proxyUrl || migrated?.ai?.corsProxyUrl || '' })
+    : normalizeAiProfile(migrated);
+  const customModel = typeof taskCfg.model === 'string' ? taskCfg.model.trim() : '';
+  const customPrompt = typeof taskCfg.prompt === 'string' ? taskCfg.prompt.trim() : '';
+  const profile = {
+    ...baseProfile,
+    ...(customModel ? { model: customModel } : {}),
+  };
+  return {
+    taskId,
+    profile,
+    prompt: customPrompt || defaultPrompt,
+    isCustomPrompt: Boolean(customPrompt),
+    isCustomModel: Boolean(customModel),
+    isCustomProfile: Boolean(chosenProfile),
+  };
+}
+
+/** Возвращает provider-agnostic клиент, настроенный под конкретный сценарий ИИ. */
+export function getAiClientForTask(settings, taskId) {
+  const { profile } = resolveAiTaskConfig(settings, taskId);
+  return getAiClient(profile);
+}
+
+function hostOfUrl(rawUrl) {
+  try { return new URL(rawUrl).hostname.toLowerCase().replace(/^www\./, ''); } catch { return ''; }
+}
+
+function parseOpenRouterSearchResponse(response, maxResults = 5) {
+  const msg = response?.choices?.[0]?.message || {};
+  const text = normalizeCompletionText(response);
+  const seen = new Set();
+  const out = [];
+  const pushResult = (item) => {
+    const url = String(item?.url || '').trim();
+    if (!url || !/^https?:\/\//i.test(url) || seen.has(url)) return;
+    seen.add(url);
+    out.push({
+      title: String(item?.title || hostOfUrl(url) || url).trim(),
+      url,
+      snippet: String(item?.snippet || item?.content || item?.description || '').trim(),
+      source: String(item?.source || hostOfUrl(url) || '').trim(),
+      publicationDate: String(item?.publicationDate || item?.date || '').trim(),
+      favicon: String(item?.favicon || ''),
+      thumbnail: String(item?.thumbnail || ''),
+    });
+  };
+
+  // 1. Официальные annotations OpenRouter (url_citation)
+  const annotations = Array.isArray(msg.annotations) ? msg.annotations : [];
+  for (const ann of annotations) {
+    const cite = ann?.url_citation || ann;
+    if (cite?.url) pushResult({ title: cite.title, url: cite.url, snippet: cite.content });
+  }
+
+  // 2. JSON-ответ от модели (если модель вернула структурированный массив/объект)
+  const parsed = extractJson(text);
+  const jsonList = Array.isArray(parsed) ? parsed : (Array.isArray(parsed?.results) ? parsed.results : []);
+  for (const r of jsonList) pushResult(r);
+
+  // 3. Markdown-ссылки [title](url) и голые https-ссылки в тексте ответа
+  if (out.length === 0 && text) {
+    const mdRe = /\[([^\]]{2,160})\]\((https?:\/\/[^\s)]+)\)/g;
+    let m;
+    while ((m = mdRe.exec(text)) !== null) {
+      pushResult({ title: m[1], url: m[2], snippet: '' });
+    }
+    const urlRe = /https?:\/\/[^\s)<>"'`]+/g;
+    while ((m = urlRe.exec(text)) !== null) {
+      pushResult({ url: m[0], snippet: '' });
+    }
+  }
+  return out.slice(0, maxResults);
 }
 
 /**
@@ -544,7 +696,7 @@ export function getAiClient(profileOrSettings) {
   const requireKey = () => {
     // Ключ обязателен для облачных протоколов. Локальные endpoint
     // (Ollama) и OpenAI-совместимые прокси без авторизации остаются рабочими.
-    if (!profile.apiKey && (provider === 'xkiro' || provider === 'anthropic' || provider === 'gemini')) {
+    if (!profile.apiKey && (provider === 'xkiro' || provider === 'openrouter' || provider === 'anthropic' || provider === 'gemini')) {
       throw new AiProviderError(`Не задан API-ключ ${label}.`, { provider, operation: 'chat' });
     }
   };
@@ -600,14 +752,45 @@ export function getAiClient(profileOrSettings) {
       }
       return text;
     },
-    async search({ query, maxResults = 5, signal } = {}) {
+    async search({ query, maxResults = 5, systemPrompt = '', signal } = {}) {
       requireCapability('search', 'search');
       requireKey();
+      if (provider === 'openrouter') {
+        requireModel();
+        if (!query || !String(query).trim()) throw new AiApiError('Пустой поисковый запрос.');
+        const messages = [
+          {
+            role: 'system',
+            content: systemPrompt || 'Найди в интернете актуальные страницы книг на официальных сайтах издательств и книжных магазинов (eksmo.ru, ast.ru, mann-ivanov-ferber.ru, rosman.ru, litres.ru, chitai-gorod.ru, bookvoed.ru, rsl.ru). Верни ссылки и краткое описание найденного.',
+          },
+          { role: 'user', content: String(query).trim() },
+        ];
+        const response = await requestProviderJson(profile, '/v1/chat/completions', {
+          method: 'POST',
+          operation: 'search',
+          signal,
+          body: {
+            model: profile.model,
+            messages,
+            temperature: 0.1,
+            plugins: [{ id: 'web', max_results: maxResults }],
+          },
+        });
+        return parseOpenRouterSearchResponse(response, maxResults);
+      }
       return searchXkiro({ apiKey: profile.apiKey, query, maxResults, baseUrl: profile.endpoint });
     },
     async fetchPage({ url } = {}) {
+      const workerBase = profile.proxyUrl || (provider === 'xkiro' ? profile.endpoint : '');
+      if (!workerBase || workerBase === AI_BASE) {
+        if (provider !== 'xkiro') {
+          throw new AiProviderError('Для загрузки страниц книжных сайтов укажите URL CORS-прокси (Cloudflare Worker) в Настройках AI.', {
+            provider, operation: 'fetch',
+          });
+        }
+      }
       requireCapability('pageFetch', 'fetch');
-      return fetchPageViaWorker({ url, baseUrl: profile.endpoint });
+      return fetchPageViaWorker({ url, baseUrl: workerBase });
     },
   };
 }
@@ -741,8 +924,8 @@ export function extractJson(text) {
 }
 
 /** Есть ли настроенный ключ (для UI-контроля). */
-export function isAiConfigured(settings) {
-  const profile = normalizeAiProfile(settings);
+export function isAiConfigured(settings, taskId = '') {
+  const profile = taskId ? resolveAiTaskConfig(settings, taskId).profile : normalizeAiProfile(settings);
   if (!profile.provider) return false;
   // Старый контракт сохраняется: ключ означает, что настройка начата;
   // наличие модели проверяется отдельным helper-ом перед операцией.
@@ -752,8 +935,8 @@ export function isAiConfigured(settings) {
 }
 
 /** Проверяет, готов ли выбранный профиль выполнить запрос к модели. */
-export function isAiModelConfigured(settings) {
-  const profile = normalizeAiProfile(settings);
+export function isAiModelConfigured(settings, taskId = '') {
+  const profile = taskId ? resolveAiTaskConfig(settings, taskId).profile : normalizeAiProfile(settings);
   return Boolean(profile.model && (profile.provider === 'ollama' || profile.apiKey));
 }
 
