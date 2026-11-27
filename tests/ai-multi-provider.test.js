@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import worker, { validateProxyUrl } from '../worker/worker.js';
 import {
@@ -244,5 +245,69 @@ describe('Per-task AI model, profile, and prompt routing', () => {
     expect(merged.ai.profiles[0].apiKey).toBe('or-key');
     expect(merged.ai.profiles[1].apiKey).toBe('gem-key');
     expect(merged.ai.tasks.search.model).toBe('perplexity/sonar');
+  });
+});
+
+import { openAiModelPickerModal, formatModelContext, formatModelPricing } from '../app.js';
+
+describe('Model catalog metadata & picker modal', () => {
+  it('OpenRouter listModels extracts contextLength and pricing per 1M tokens', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => jsonResp({
+      data: [
+        {
+          id: 'google/gemini-2.5-flash',
+          name: 'Gemini 2.5 Flash',
+          context_length: 1048576,
+          pricing: { prompt: '0.00000015', completion: '0.0000006' },
+        },
+        {
+          id: 'deepseek/deepseek-chat-v3-0324:free',
+          name: 'DeepSeek V3 (free)',
+          context_length: 131072,
+          pricing: { prompt: '0', completion: '0' },
+        },
+      ],
+    })));
+
+    const client = getAiClient({ provider: 'openrouter', apiKey: 'or-key' });
+    const models = await client.listModels();
+    expect(models[0].contextLength).toBe(1048576);
+    expect(models[0].pricing).toEqual({ promptPer1M: 0.15, completionPer1M: 0.6 });
+    expect(models[1].contextLength).toBe(131072);
+    expect(models[1].pricing).toEqual({ promptPer1M: 0, completionPer1M: 0 });
+  });
+
+  it('formatModelContext and formatModelPricing format K/M and prices cleanly', () => {
+    expect(formatModelContext(128000)).toBe('128K');
+    expect(formatModelContext(1048576)).toBe('1M');
+    expect(formatModelPricing({ promptPer1M: 0, completionPer1M: 0 })).toMatchObject({ label: 'Бесплатно', isFree: true });
+    expect(formatModelPricing({ promptPer1M: 0.15, completionPer1M: 0.6 })).toMatchObject({ label: '$0.15 / $0.6 за 1M', isFree: false, isBudget: true });
+  });
+
+  it('openAiModelPickerModal filters by search/chips, displays context/price, and selects model', () => {
+    const models = [
+      { id: 'deepseek/deepseek-chat:free', name: 'DeepSeek Free', contextLength: 128000, pricing: { promptPer1M: 0, completionPer1M: 0 }, description: 'Free chat model' },
+      { id: 'anthropic/claude-3.7-sonnet', name: 'Claude 3.7 Sonnet', contextLength: 200000, pricing: { promptPer1M: 3, completionPer1M: 15 }, description: 'Premium model' },
+    ];
+    let picked = '';
+    const overlay = openAiModelPickerModal({
+      models,
+      currentModel: 'anthropic/claude-3.7-sonnet',
+      title: 'Тест каталога',
+      onSelect: (id) => { picked = id; },
+    });
+
+    expect(overlay.textContent).toContain('Контекст: 128K');
+    expect(overlay.textContent).toContain('Бесплатно');
+    expect(overlay.textContent).toContain('$3.00 / $15.00 за 1M');
+
+    const search = overlay.querySelector('#ai-mp-search');
+    search.value = 'deepseek';
+    search.dispatchEvent(new Event('input'));
+    const cards = overlay.querySelectorAll('.ai-model-card');
+    expect(cards).toHaveLength(1);
+    cards[0].click();
+    expect(picked).toBe('deepseek/deepseek-chat:free');
+    expect(document.body.contains(overlay)).toBe(false);
   });
 });

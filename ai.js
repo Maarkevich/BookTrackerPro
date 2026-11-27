@@ -281,17 +281,41 @@ async function requestProviderJson(profile, path, {
   return payload;
 }
 
+function parseModelContext(model) {
+  const n = Number(model?.context_length ?? model?.top_provider?.context_length ?? model?.max_context ?? model?.inputTokenLimit ?? 0);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+}
+
+function parseModelPricing(model) {
+  const p = model?.pricing;
+  if (!p || typeof p !== 'object') return null;
+  const promptTok = Number(p.prompt);
+  const compTok = Number(p.completion);
+  const promptPer1M = Number.isFinite(promptTok) && promptTok >= 0 ? Math.round(promptTok * 1e6 * 10000) / 10000 : null;
+  const completionPer1M = Number.isFinite(compTok) && compTok >= 0 ? Math.round(compTok * 1e6 * 10000) / 10000 : null;
+  if (promptPer1M === null && completionPer1M === null) return null;
+  return { promptPer1M, completionPer1M };
+}
+
+function attachModelMeta(item, rawModel) {
+  const ctx = parseModelContext(rawModel);
+  if (ctx > 0) item.contextLength = ctx;
+  const pricing = parseModelPricing(rawModel);
+  if (pricing) item.pricing = pricing;
+  return item;
+}
+
 function normalizeProviderModels(json) {
   const raw = Array.isArray(json) ? json : (json?.data || json?.models || []);
   if (!Array.isArray(raw)) return [];
-  return raw.map((model) => ({
+  return raw.map((model) => attachModelMeta({
     id: String(model?.id ?? model?.model ?? model?.name ?? ''),
     name: typeof model?.display_name === 'string' ? model.display_name
       : typeof model?.name === 'string' ? model.name : '',
     description: typeof model?.description === 'string' ? model.description : '',
     tier: typeof model?.access_tier === 'string' ? model.access_tier : '',
     modality: typeof model?.modality === 'string' ? model.modality : '',
-  })).filter((model) => model.id);
+  }, model)).filter((model) => model.id);
 }
 
 function normalizeCompletionText(json) {
@@ -312,13 +336,13 @@ function normalizeGeminiModels(json) {
       const methods = model?.supportedGenerationMethods;
       return !Array.isArray(methods) || methods.includes('generateContent');
     })
-    .map((model) => ({
+    .map((model) => attachModelMeta({
       id: String(model?.name || '').replace(/^models\//, ''),
       name: typeof model?.displayName === 'string' ? model.displayName : '',
       description: typeof model?.description === 'string' ? model.description : '',
       tier: '',
       modality: 'chat',
-    }))
+    }, model))
     .filter((model) => model.id);
 }
 

@@ -2008,3 +2008,122 @@ details summary:hover { color: var(--accent); }
   font-size: .8rem;
   line-height: 1.4;
 }
+
+/* ── Каталог AI-моделей (поиск, контекст, цена) ── */
+.ai-mp-panel {
+  width: min(96vw, 640px);
+  max-height: 88dvh;
+  display: flex;
+  flex-direction: column;
+}
+.ai-mp-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+  padding-top: 10px;
+}
+.ai-mp-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.ai-mp-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.ai-mp-search-ic {
+  position: absolute;
+  left: 11px;
+  color: var(--text-muted);
+  display: inline-flex;
+  pointer-events: none;
+}
+.ai-mp-search-wrap input {
+  width: 100%;
+  padding-left: 34px;
+}
+.ai-mp-filters {
+  margin: 0;
+  padding-bottom: 2px;
+}
+.ai-mp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  padding-right: 2px;
+  flex: 1;
+  min-height: 160px;
+}
+.ai-model-card {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm, 10px);
+  padding: 10px 12px;
+  background: var(--bg-card);
+  cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.ai-model-card:hover,
+.ai-model-card:focus-visible {
+  border-color: var(--accent);
+  background: var(--bg-input);
+  outline: none;
+}
+.ai-model-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.ai-model-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.ai-model-name {
+  font-weight: 700;
+  font-size: .92rem;
+  color: var(--text-primary);
+}
+.ai-model-id {
+  font-size: .75rem;
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  word-break: break-all;
+}
+.ai-model-selected-badge {
+  background: var(--accent);
+  color: #161210;
+  font-weight: 800;
+  flex-shrink: 0;
+}
+.ai-model-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.ai-model-badge {
+  font-size: .72rem;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+.ai-model-badge-free {
+  color: #7ee787;
+  border-color: rgba(126, 231, 135, .35);
+}
+.ai-model-badge-price {
+  color: var(--accent);
+  border-color: rgba(245, 166, 35, .3);
+}
+.ai-model-desc {
+  font-size: .78rem;
+  color: var(--text-muted);
+  margin-top: 6px;
+  line-height: 1.35;
+}

@@ -127,7 +127,7 @@ export { esc, showToast, trackOverlay, untrackOverlay, formatPrice, convertToDef
 // 🔖 3.8.8: экспорт для тестов (прозрачное AI-превью, заполнение, обложки)
 export { openAiDataPreview, fillFormFromAi, attachAiCover, AI_BOOK_FIELDS_SYSTEM };
 // 🔖 3.9.1 этап 7: AI-отзыв (структура + раздельное применение частей)
-export { AI_REVIEW_SYSTEM, openAiReviewWriter, AI_TASK_DEFINITIONS };
+export { AI_REVIEW_SYSTEM, openAiReviewWriter, AI_TASK_DEFINITIONS, openAiModelPickerModal, formatModelContext, formatModelPricing };
 
 // ═══════════════════════════════════════════════
 //  СОСТОЯНИЕ
@@ -4776,6 +4776,189 @@ function showDayContent(dateStr) {
   });
 }
 
+function formatModelContext(ctx) {
+  const n = Number(ctx);
+  if (!Number.isFinite(n) || n <= 0) return '';
+  if (n >= 1_000_000) {
+    const m = n / 1_000_000;
+    return (Number.isInteger(m) ? String(m) : m.toFixed(1).replace(/\.0$/, '')) + 'M';
+  }
+  if (n >= 1000) return Math.round(n / 1000) + 'K';
+  return String(Math.round(n));
+}
+
+function formatModelPricing(pricing, id = '') {
+  if (pricing && typeof pricing === 'object') {
+    const p = pricing.promptPer1M;
+    const c = pricing.completionPer1M;
+    if (p === 0 && c === 0) return { label: 'Бесплатно', isFree: true, isBudget: true };
+    const fmt = (v) => {
+      if (v === null || v === undefined || !Number.isFinite(v)) return '—';
+      if (v === 0) return '$0';
+      if (v < 0.01) return '$' + v.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+      if (v < 1) return '$' + v.toFixed(2).replace(/0+$/, '').replace(/\.$/, '');
+      return '$' + v.toFixed(2);
+    };
+    return {
+      label: `${fmt(p)} / ${fmt(c)} за 1M`,
+      isFree: false,
+      isBudget: p !== null && p !== undefined && p <= 0.5,
+    };
+  }
+  if (String(id || '').endsWith(':free')) {
+    return { label: 'Бесплатно', isFree: true, isBudget: true };
+  }
+  return null;
+}
+
+/**
+ * Окно выбора AI-модели в стиле приложения: поиск, фильтры, контекст и цена за 1M токенов.
+ */
+function openAiModelPickerModal({ models = [], currentModel = '', title = 'Каталог AI-моделей', onSelect } = {}) {
+  const overlay = document.createElement('div');
+  overlay.className = 'overlay';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', title);
+
+  let filterMode = 'all';
+  let query = '';
+  let limit = 80;
+
+  overlay.innerHTML = `
+    <div class="overlay-panel ai-mp-panel">
+      <div class="overlay-header">
+        <h2>${icon('sparkles', 16)} ${esc(title)}</h2>
+        <button type="button" class="icon-btn ai-mp-close" aria-label="Закрыть">${icon('close', 16)}</button>
+      </div>
+      <div class="overlay-body ai-mp-body">
+        <div class="ai-mp-toolbar">
+          <div class="ai-mp-search-wrap">
+            <span class="ai-mp-search-ic">${icon('search', 15)}</span>
+            <input type="search" id="ai-mp-search" placeholder="Поиск по названию, ID или описанию..." autocomplete="off" spellcheck="false"/>
+          </div>
+          <div class="filter-bar no-scrollbar ai-mp-filters">
+            <button type="button" class="filter-chip active" data-mp-filter="all">Все (${models.length})</button>
+            <button type="button" class="filter-chip" data-mp-filter="free">Бесплатные</button>
+            <button type="button" class="filter-chip" data-mp-filter="budget">Бюджетные (≤ $0.50)</button>
+            <button type="button" class="filter-chip" data-mp-filter="online">С поиском (:online / sonar)</button>
+          </div>
+          <div class="text-small text-muted" id="ai-mp-count"></div>
+        </div>
+        <div id="ai-mp-list" class="ai-mp-list"></div>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(overlay);
+  const close = () => {
+    overlay.remove();
+    untrackOverlay(overlay);
+  };
+  trackOverlay(overlay, { onClose: close });
+
+  overlay.querySelector('.ai-mp-close')?.addEventListener('click', close);
+  overlay.addEventListener('click', (e) => { if (e.target === overlay) close(); });
+
+  const searchInput = overlay.querySelector('#ai-mp-search');
+  const countEl = overlay.querySelector('#ai-mp-count');
+  const listEl = overlay.querySelector('#ai-mp-list');
+
+  const matchesFilter = (m) => {
+    const price = formatModelPricing(m.pricing, m.id);
+    if (filterMode === 'free') return Boolean(price?.isFree || m.tier === 'free');
+    if (filterMode === 'budget') return Boolean(price?.isBudget || m.tier === 'free');
+    if (filterMode === 'online') {
+      const hay = `${m.id} ${m.name}`.toLowerCase();
+      return hay.includes(':online') || hay.includes('sonar') || hay.includes('search');
+    }
+    return true;
+  };
+
+  const renderList = () => {
+    const q = query.trim().toLowerCase();
+    const filtered = models.filter((m) => {
+      if (!matchesFilter(m)) return false;
+      if (!q) return true;
+      return (m.id || '').toLowerCase().includes(q)
+        || (m.name || '').toLowerCase().includes(q)
+        || (m.description || '').toLowerCase().includes(q);
+    });
+
+    const visible = filtered.slice(0, limit);
+    if (countEl) {
+      countEl.textContent = filtered.length === 0
+        ? 'Ничего не найдено'
+        : `Показано ${visible.length} из ${filtered.length} моделей (вход / выход за 1M токенов)`;
+    }
+
+    if (visible.length === 0) {
+      listEl.innerHTML = '<div class="empty-state" style="padding:28px 12px"><div class="empty-title">Модели не найдены</div><div class="empty-text">Попробуйте изменить поисковый запрос или фильтр.</div></div>';
+      return;
+    }
+
+    listEl.innerHTML = visible.map((m) => {
+      const ctxLabel = formatModelContext(m.contextLength);
+      const priceInfo = formatModelPricing(m.pricing, m.id);
+      const isSelected = Boolean(currentModel && m.id === currentModel);
+      const desc = m.description ? m.description.slice(0, 140) + (m.description.length > 140 ? '…' : '') : '';
+      return `
+        <div class="ai-model-card ${isSelected ? 'active' : ''}" data-model-id="${escAttr(m.id)}">
+          <div class="ai-model-top">
+            <div class="ai-model-titles">
+              <div class="ai-model-name">${esc(m.name || m.id)}</div>
+              <div class="ai-model-id">${esc(m.id)}</div>
+            </div>
+            ${isSelected ? '<span class="badge ai-model-selected-badge">Выбрана</span>' : ''}
+          </div>
+          <div class="ai-model-badges">
+            ${ctxLabel ? `<span class="ai-model-badge ai-model-badge-ctx">Контекст: ${esc(ctxLabel)}</span>` : ''}
+            ${priceInfo ? `<span class="ai-model-badge ${priceInfo.isFree ? 'ai-model-badge-free' : 'ai-model-badge-price'}">${esc(priceInfo.label)}</span>` : ''}
+            ${m.tier ? `<span class="ai-model-badge">${esc(m.tier)}</span>` : ''}
+          </div>
+          ${desc ? `<div class="ai-model-desc">${esc(desc)}</div>` : ''}
+        </div>
+      `;
+    }).join('') + (filtered.length > visible.length
+      ? `<button type="button" id="ai-mp-more" class="btn-secondary mt-8">Показать ещё (${filtered.length - visible.length})</button>`
+      : '');
+
+    listEl.querySelectorAll('.ai-model-card').forEach((card) => {
+      const pick = () => {
+        const id = card.dataset.modelId || '';
+        close();
+        if (typeof onSelect === 'function') onSelect(id);
+      };
+      card.addEventListener('click', pick);
+      makeCardKeyboardAccessible(card, { label: card.querySelector('.ai-model-name')?.textContent || card.dataset.modelId });
+    });
+
+    listEl.querySelector('#ai-mp-more')?.addEventListener('click', () => {
+      limit += 80;
+      renderList();
+    });
+  };
+
+  overlay.querySelectorAll('[data-mp-filter]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      filterMode = btn.dataset.mpFilter || 'all';
+      limit = 80;
+      overlay.querySelectorAll('[data-mp-filter]').forEach((b) => b.classList.toggle('active', b === btn));
+      renderList();
+    });
+  });
+
+  searchInput?.addEventListener('input', () => {
+    query = searchInput.value || '';
+    limit = 80;
+    renderList();
+  });
+
+  renderList();
+  setTimeout(() => searchInput?.focus(), 40);
+  return overlay;
+}
+
 // ═══════════════════════════════════════════════
 //  НАСТРОЙКИ (🆕 площадка через attachCustomSelect)
 // ═══════════════════════════════════════════════
@@ -4886,7 +5069,10 @@ function renderSettingsTab() {
       </div>
       <div class="form-group">
         <label>Модель по умолчанию</label>
-        <input type="text" id="set-ai-model-input" value="${escAttr(aiSettings.model || '')}" placeholder="Введите ID модели вручную" autocomplete="off" spellcheck="false"/>
+        <div class="flex gap-8" style="flex-wrap:wrap;align-items:center">
+          <input type="text" id="set-ai-model-input" value="${escAttr(aiSettings.model || '')}" placeholder="Введите ID модели вручную" autocomplete="off" spellcheck="false" style="flex:1;min-width:160px"/>
+          <button type="button" id="set-ai-browse" class="btn-secondary" style="width:auto">${icon('search', 14)} Каталог моделей</button>
+        </div>
         <select id="set-ai-model" disabled><option value="">— загрузите список моделей или введите ID —</option></select>
       </div>
       <div class="form-group">
@@ -4933,7 +5119,10 @@ function renderSettingsTab() {
                 </div>
                 <div class="form-group">
                   <label>Модель для этой функции</label>
-                  <input type="text" data-ai-task-model="${task.id}" value="${escAttr(cfg.model || '')}" placeholder="Модель профиля по умолчанию" autocomplete="off" spellcheck="false"/>
+                  <div class="flex gap-8" style="flex-wrap:wrap;align-items:center">
+                    <input type="text" data-ai-task-model="${task.id}" value="${escAttr(cfg.model || '')}" placeholder="Модель профиля по умолчанию" autocomplete="off" spellcheck="false" style="flex:1;min-width:150px"/>
+                    <button type="button" class="btn-secondary btn-small" data-ai-task-browse="${task.id}" style="width:auto">${icon('search', 13)} Каталог</button>
+                  </div>
                   <select data-ai-task-model-select="${task.id}" disabled><option value="">— выберите из загруженных моделей —</option></select>
                 </div>
                 <div class="form-group">
@@ -5340,7 +5529,50 @@ function renderSettingsTab() {
     setProfile();
     await saveAppSettings();
   });
+  const ensureModelsForProfile = async (profileObj) => {
+    if (_loadedModelsByProfile.has(profileObj.id)) {
+      return _loadedModelsByProfile.get(profileObj.id);
+    }
+    const models = await getAiClient(profileObj).listModels();
+    _loadedModelsByProfile.set(profileObj.id, models);
+    return models;
+  };
+
   bind('#set-ai-load', loadAiModels);
+  bind('#set-ai-browse', async () => {
+    const profile = setProfile();
+    const status = aiStatus();
+    if (!profile.apiKey && profile.provider !== 'ollama') {
+      if (status) status.textContent = '⚠️ Сначала введите API-ключ';
+      showToast('⚠️ Сначала введите API-ключ провайдера', 'error');
+      return;
+    }
+    try {
+      if (!_loadedModelsByProfile.has(profile.id) && status) status.textContent = '⏳ Загружаю каталог моделей...';
+      const models = await ensureModelsForProfile(profile);
+      if (models.length === 0) {
+        if (status) status.textContent = '⚠️ Провайдер не вернул моделей';
+        showToast('⚠️ Провайдер не вернул список моделей', 'error');
+        return;
+      }
+      if (status) status.textContent = `✅ Доступно моделей: ${models.length}`;
+      openAiModelPickerModal({
+        models,
+        currentModel: aiModelInput?.value.trim() || '',
+        title: `Модели: ${profile.name || profile.provider}`,
+        onSelect: async (modelId) => {
+          if (aiModelInput) aiModelInput.value = modelId;
+          if (aiModelSelect && models.some((m) => m.id === modelId)) aiModelSelect.value = modelId;
+          setProfile({ model: modelId });
+          await saveAppSettings();
+          showToast(`✅ Выбрана модель: ${modelId}`, 'success');
+        },
+      });
+    } catch (error) {
+      if (status) status.textContent = `❌ ${error instanceof AiApiError ? error.message : 'Ошибка загрузки моделей'}`;
+      showToast(`❌ ${error instanceof AiApiError ? error.message : 'Ошибка загрузки моделей'}`, 'error');
+    }
+  });
   bind('#set-ai-test', async () => {
     const status = aiStatus();
     const profile = setProfile();
@@ -5388,6 +5620,7 @@ function renderSettingsTab() {
     const profSel = mc.querySelector(`[data-ai-task-profile="${task.id}"]`);
     const modelInp = mc.querySelector(`[data-ai-task-model="${task.id}"]`);
     const modelSel = mc.querySelector(`[data-ai-task-model-select="${task.id}"]`);
+    const browseBtn = mc.querySelector(`[data-ai-task-browse="${task.id}"]`);
     const promptEl = mc.querySelector(`[data-ai-task-prompt="${task.id}"]`);
     const resetBtn = mc.querySelector(`[data-ai-task-reset="${task.id}"]`);
 
@@ -5415,6 +5648,40 @@ function renderSettingsTab() {
     promptEl?.addEventListener('change', async () => {
       const val = promptEl.value.trim();
       await saveTaskField(task.id, { prompt: val === task.defaultPrompt ? '' : val });
+    });
+    browseBtn?.addEventListener('click', async () => {
+      const pid = profSel?.value || S.settings.ai?.activeProfileId;
+      const curProfiles = Array.isArray(S.settings.ai?.profiles) ? S.settings.ai.profiles : [];
+      const rawProf = curProfiles.find((p) => p.id === pid) || setProfile();
+      const targetProf = { ...rawProf, proxyUrl: rawProf.proxyUrl || S.settings.ai?.corsProxyUrl || '' };
+      if (!targetProf.apiKey && targetProf.provider !== 'ollama') {
+        showToast('⚠️ У выбранного профиля не задан API-ключ', 'error');
+        return;
+      }
+      browseBtn.disabled = true;
+      try {
+        const models = await ensureModelsForProfile(targetProf);
+        populateTaskModelDropdowns();
+        if (models.length === 0) {
+          showToast('⚠️ Провайдер не вернул список моделей', 'error');
+          return;
+        }
+        openAiModelPickerModal({
+          models,
+          currentModel: modelInp?.value.trim() || '',
+          title: `Модель: ${task.title}`,
+          onSelect: async (modelId) => {
+            if (modelInp) modelInp.value = modelId;
+            if (modelSel && models.some((m) => m.id === modelId)) modelSel.value = modelId;
+            await saveTaskField(task.id, { model: modelId });
+            showToast(`✅ Для «${task.title}» выбрана ${modelId}`, 'success');
+          },
+        });
+      } catch (error) {
+        showToast(`❌ ${error instanceof AiApiError ? error.message : 'Ошибка загрузки моделей'}`, 'error');
+      } finally {
+        browseBtn.disabled = false;
+      }
     });
     resetBtn?.addEventListener('click', async () => {
       if (promptEl) promptEl.value = task.defaultPrompt;
