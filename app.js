@@ -1420,6 +1420,7 @@ function openAiRecommendations() {
       const content = await getAiClientForTask(S.settings, 'recommendations').complete({
         messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
         json: true,
+        maxTokens: 4096,
       });
       const data = extractJson(content);
       const recs = Array.isArray(data?.recommendations) ? data.recommendations : [];
@@ -1797,7 +1798,7 @@ function openBookForm(book = null) {
     </div>
     ${isAiConfigured(S.settings) ? `
     <div class="form-group">
-      <label>${icon('sparkles', 13)} ✨ AI-поиск (xKiro)</label>
+      <label>${icon('sparkles', 13)} ✨ AI-поиск</label>
       <div class="flex gap-8">
         <input type="text" id="bf-ai-query" placeholder="Запрос, ISBN или ссылка http(s):// на книгу"/>
         <button id="bf-ai-search" class="btn-secondary" style="width:auto;flex-shrink:0">${icon('sparkles', 14)} Искать</button>
@@ -1807,8 +1808,8 @@ function openBookForm(book = null) {
     </div>
     ` : `
     <div class="form-group">
-      <label>${icon('sparkles', 13)} ✨ AI-поиск (xKiro)</label>
-      <div class="form-hint">Не настроен. Добавьте ключ в Настройки → AI (xKiro).</div>
+      <label>${icon('sparkles', 13)} ✨ AI-поиск</label>
+      <div class="form-hint">Не настроен. Добавьте ключ в Настройки → AI-провайдеры и агенты.</div>
     </div>
     `}
     <div class="form-group">
@@ -2034,12 +2035,40 @@ function openBookForm(book = null) {
     if (!url) { showToast('⚠️ Вставьте ссылку на страницу книги', 'error'); return; }
     const btn = fb.querySelector('#bf-page-extract');
     btn.disabled = true;
-    const result = await extractBookPreview(url);
-    btn.disabled = false;
-    if (result && result.merged && result.merged.title) {
-      openMicrolinkPreview(result, fb);
-    } else {
-      showToast('❌ Не удалось извлечь данные', 'error');
+    try {
+      const migrated = migrateAiSettings(S.settings);
+      const hasWorker = Boolean(migrated.ai?.corsProxyUrl);
+      if (isRussianSourceUrl(url) && hasWorker) {
+        const { pages, report } = await loadSourcePages([{ url }], 1);
+        const page = pages[0] || null;
+        if (page) {
+          if (isAiConfigured(S.settings, 'parse') && isAiModelConfigured(S.settings, 'parse')) {
+            const queryIsbn = (page.isbnCandidates || [])[0] || '';
+            const normRes = await aiNormalizeBookFromSources({ query: url, pages: [page], queryIsbn, sourceReport: report });
+            const preview = toPreviewData(normRes, { queryIsbn });
+            await openAiDataPreview(fb, preview, {
+              fallbackCover: page.meta?.['og:image'] || page.images?.[0]?.url || '',
+              normalized: normRes,
+            });
+            return;
+          }
+          const localRes = extractPageToMicrolinkResult(page);
+          if (localRes?.merged?.title) {
+            openMicrolinkPreview(localRes, fb);
+            return;
+          }
+        }
+      }
+      const result = await extractBookPreview(url);
+      if (result && result.merged && result.merged.title) {
+        openMicrolinkPreview(result, fb);
+      } else {
+        showToast('❌ Не удалось извлечь данные', 'error');
+      }
+    } catch (e) {
+      showToast(`❌ ${e instanceof AiApiError ? e.message : 'Не удалось извлечь данные'}`, 'error');
+    } finally {
+      btn.disabled = false;
     }
   });
 
@@ -2470,8 +2499,17 @@ function openMicrolinkPreview(result, fb) {
     { value: 'age', label: 'Возраст' }, { value: 'series', label: 'Серия' },
   ];
   const SOURCE_LABELS = { 'json-ld': 'JSON-LD', 'open-graph': 'Open Graph', 'microdata': 'Microdata', 'microlink': 'Microlink' };
+  const cleanFields = (fields || []).filter((f) => {
+    const k = String(f.key || '').toLowerCase();
+    return k !== 'og:locale' && k !== 'locale' && k !== 'og:site_name' && k !== 'site_name' && k !== 'og:type' && k !== 'type';
+  });
   const mapping = {};
-  (fields || []).forEach(f => { mapping[f.id] = f.target || ''; });
+  cleanFields.forEach((f) => {
+    let target = f.target || '';
+    const k = String(f.key || '').toLowerCase();
+    if (!target && (k === 'og:description' || k === 'description')) target = 'desc';
+    mapping[f.id] = target;
+  });
 
   const overlay = document.createElement('div');
   overlay.className = 'overlay';
@@ -2483,11 +2521,11 @@ function openMicrolinkPreview(result, fb) {
       </div>
       <div class="overlay-body">
         <div class="text-small text-muted mb-16">
-          Найдено полей: <strong>${(fields || []).length}</strong>.
+          Найдено полей: <strong>${cleanFields.length}</strong>.
           Назначьте, куда подставить каждое поле, затем «Применить».
         </div>
         <div id="ml-fields">
-          ${(fields || []).map(f => `
+          ${cleanFields.map(f => `
             <div class="ml-field" data-field-id="${f.id}">
               <div class="ml-field-head">
                 <span class="badge">${SOURCE_LABELS[f.source] || f.source}</span>
@@ -2520,7 +2558,7 @@ function openMicrolinkPreview(result, fb) {
 
   overlay.querySelector('#ml-apply').addEventListener('click', () => {
     const values = {};
-    (fields || []).forEach(f => {
+    cleanFields.forEach(f => {
       const target = mapping[f.id];
       if (target && f.value && !values[target]) values[target] = f.value;
     });
@@ -2952,7 +2990,9 @@ async function handleAiBookSearch(fb, options = {}) {
     resultsEl.innerHTML = `
       ${isIsbnQuery ? `<div class="form-hint" style="padding:8px 10px">ISBN найден в ${results.length} источниках. Нажмите «Собрать данные из всех источников», чтобы получить сводную карточку и все цены.</div>
       <button type="button" id="bf-ai-merge" class="btn-primary" style="width:100%;margin:6px 0 10px">${icon('sparkles', 14)} Собрать данные из всех источников</button>` : ''}
-      ${results.map((r, i) => `
+      ${results.map((r, i) => {
+        const srcHost = r.source || (() => { try { return new URL(r.url).hostname.replace(/^www\./, ''); } catch { return ''; } })();
+        return `
       <div class="web-result" data-idx="${i}" role="button" tabindex="0">
          ${safeUrl(r.thumbnail)
            ? `<img class="web-result-cover" src="${esc(safeUrl(r.thumbnail))}" alt="" loading="lazy" referrerpolicy="no-referrer" data-cover-fallback data-cover-title="${escAttr(r.title || '')}" data-cover-placeholder-class="web-result-cover web-result-cover-placeholder"/>`
@@ -2960,13 +3000,42 @@ async function handleAiBookSearch(fb, options = {}) {
 
         <div class="web-result-info">
           <div class="web-result-title">${esc(r.title)}</div>
-          <div class="web-result-meta">${esc(r.snippet || '').slice(0, 160)}${r.source ? ' · ' + esc(r.source) : ''}${r.publicationDate ? ' · ' + esc(r.publicationDate) : ''}</div>
+          <div class="web-result-meta" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:3px">
+            ${srcHost ? `<span class="badge">${esc(srcHost)}</span>` : ''}
+            ${r.publicationDate ? `<span class="text-small text-muted">${esc(r.publicationDate)}</span>` : ''}
+          </div>
+          ${r.snippet ? `<div class="web-result-meta" style="margin-top:3px">${esc(r.snippet).slice(0, 160)}</div>` : ''}
         </div>
       </div>
-    `).join('')}
+    `;
+      }).join('')}
     <div id="bf-ai-report"></div>`;
 
     applyCoverFallback(resultsEl);
+    // Подгружаем обложки из каталогов (Google Books / Open Library), если поиск не вернул thumbnail
+    if (results.some((r) => !safeUrl(r.thumbnail))) {
+      searchBooks(query).then((catalogHits) => {
+        if (!Array.isArray(catalogHits) || catalogHits.length === 0) return;
+        const fallbackThumb = catalogHits.map((h) => safeUrl(h.cover || h.coverUrl || '')).find(Boolean);
+        if (!fallbackThumb) return;
+        resultsEl.querySelectorAll('.web-result').forEach((card) => {
+          const idx = parseInt(card.dataset.idx, 10);
+          const item = results[idx];
+          if (!item || safeUrl(item.thumbnail)) return;
+          item.thumbnail = fallbackThumb;
+          const ph = card.querySelector('.web-result-cover-placeholder');
+          if (ph) {
+            const img = document.createElement('img');
+            img.className = 'web-result-cover';
+            img.src = fallbackThumb;
+            img.alt = '';
+            img.loading = 'lazy';
+            img.referrerPolicy = 'no-referrer';
+            ph.replaceWith(img);
+          }
+        });
+      }).catch(() => {});
+    }
     resultsEl.querySelector('#bf-ai-merge')?.addEventListener('click', async () => {
 
       const mergeBtn = resultsEl.querySelector('#bf-ai-merge');
@@ -3563,7 +3632,128 @@ export function buildReviewWithAi(existing, ai, chosen = {}) {
   return out;
 }
 
-/** Вызывает chatXkiro и надёжно разбирает JSON-ответ модели. */
+/** Извлекает поля книги из JSON-LD / meta / цен страницы без участия AI (надёжный фолбэк). */
+function extractBookFieldsFromPage(pg) {
+  if (!pg) return null;
+  const ldList = Array.isArray(pg.jsonLd) ? pg.jsonLd : [];
+  const bookLd = ldList.find((x) => {
+    const t = Array.isArray(x?.['@type']) ? x['@type'].join(' ') : String(x?.['@type'] || '');
+    return /book|product/i.test(t);
+  }) || ldList[0] || {};
+  const textOf = (v) => {
+    if (!v) return '';
+    if (typeof v === 'string') return v.trim();
+    if (Array.isArray(v)) return v.map(textOf).filter(Boolean).join(', ');
+    if (typeof v === 'object') return String(v.name || v.value || '').trim();
+    return '';
+  };
+  const title = textOf(bookLd.name) || String(pg.meta?.['og:title'] || pg.title || '').trim();
+  const author = textOf(bookLd.author);
+  const publisher = textOf(bookLd.publisher);
+  const description = textOf(bookLd.description) || String(pg.meta?.['og:description'] || pg.meta?.description || '').trim();
+  const isbn = textOf(bookLd.isbn) || (pg.isbnCandidates || [])[0] || '';
+  const publishedDate = textOf(bookLd.datePublished);
+  const pageCount = parseInt(bookLd.numberOfPages, 10) || 0;
+  const coverUrl = (Array.isArray(bookLd.image) ? textOf(bookLd.image[0]) : textOf(bookLd.image))
+    || String(pg.meta?.['og:image'] || pg.images?.[0]?.url || '').trim();
+  const priceCandidates = (pg.priceCandidates || []).map((p) => ({
+    amount: p.amount,
+    currency: p.currency || 'RUB',
+    type: p.type || 'unknown',
+    source: pg.domain || '',
+    label: p.raw || '',
+    url: pg.canonicalUrl || pg.url || '',
+  }));
+  return {
+    title, author, isbn, publisher, publishedDate, pageCount, description, coverUrl,
+    priceCandidates,
+    coverCandidates: coverUrl ? [{ url: coverUrl, source: pg.domain || '' }] : [],
+  };
+}
+
+function extractPageToMicrolinkResult(pg) {
+  const d = extractBookFieldsFromPage(pg);
+  if (!d) return null;
+  const fields = [];
+  const add = (key, value, target) => {
+    if (value) fields.push({ id: `ext_${fields.length}`, source: 'json-ld', key, value: String(value), target });
+  };
+  add('title', d.title, 'title');
+  add('author', d.author, 'author');
+  add('isbn', d.isbn, 'isbn');
+  add('publisher', d.publisher, 'publisher');
+  add('publishedDate', d.publishedDate, 'year');
+  add('pageCount', d.pageCount || '', 'pages');
+  add('description', d.description, 'desc');
+  add('coverUrl', d.coverUrl, 'cover');
+  if (d.priceCandidates[0]) add('price', `${d.priceCandidates[0].amount} ${d.priceCandidates[0].currency}`, 'price');
+  return {
+    merged: {
+      title: d.title, author: d.author, isbn: d.isbn, publisher: d.publisher,
+      publishedDate: d.publishedDate, pageCount: d.pageCount, description: d.description, cover: d.coverUrl,
+    },
+    fields,
+  };
+}
+
+function buildDeterministicBookFallback({ query, pages = [], searchResults = [], queryIsbn = '' }) {
+  const pg = pages.find(Boolean);
+  const fromPage = extractBookFieldsFromPage(pg);
+  if (fromPage && (fromPage.title || fromPage.isbn || fromPage.author)) {
+    return {
+      book: {
+        title: fromPage.title,
+        author: fromPage.author,
+        isbn: fromPage.isbn || queryIsbn || '',
+        genre: '',
+        publisher: fromPage.publisher,
+        publishedDate: fromPage.publishedDate,
+        pageCount: fromPage.pageCount,
+        ageRating: '',
+        description: fromPage.description,
+        series: '',
+        seriesNumber: null,
+        seriesTotal: null,
+        coverUrl: fromPage.coverUrl,
+      },
+      priceCandidates: fromPage.priceCandidates,
+      coverCandidates: fromPage.coverCandidates,
+      sources: [],
+      conflicts: [],
+      warnings: ['Использованы структурированные данные страницы без AI-перефразирования.'],
+      confidence: 0.7,
+    };
+  }
+  const sr = searchResults.find(Boolean);
+  if (sr && (sr.title || sr.snippet)) {
+    return {
+      book: {
+        title: sr.title || query || '',
+        author: '',
+        isbn: queryIsbn || '',
+        genre: '',
+        publisher: '',
+        publishedDate: sr.publicationDate || '',
+        pageCount: 0,
+        ageRating: '',
+        description: sr.snippet || '',
+        series: '',
+        seriesNumber: null,
+        seriesTotal: null,
+        coverUrl: sr.thumbnail || '',
+      },
+      priceCandidates: [],
+      coverCandidates: sr.thumbnail ? [{ url: sr.thumbnail, source: sr.source || '' }] : [],
+      sources: sr.url ? [{ url: sr.url, domain: sr.source || '', type: sourceTypeByDomain(sr.source || ''), fields: ['title', 'description'], warnings: [], snippet: sr.snippet || '' }] : [],
+      conflicts: [],
+      warnings: ['Заполнено по сниппету поиска.'],
+      confidence: 0.4,
+    };
+  }
+  return null;
+}
+
+/** Вызывает AI и надёжно разбирает JSON-ответ модели. */
 async function aiExtractBookFields(query, searchResult, extraHints = '') {
   const results = Array.isArray(searchResult) ? searchResult : [searchResult];
   const blocks = results.filter(Boolean).map((r, i) => {
@@ -3576,6 +3766,7 @@ async function aiExtractBookFields(query, searchResult, extraHints = '') {
     messages: [{ role: 'system', content: fillPrompt }, { role: 'user', content: user }],
     temperature: 0.2,
     json: true,
+    maxTokens: 4096,
   });
   const data = extractJson(content);
   if (!data) throw new AiApiError('AI вернул данные, которые не удалось разобрать');
@@ -3612,13 +3803,26 @@ async function aiNormalizeBookFromSources({ query, pages = [], searchResults = [
   const user = `Запрос: ${query}\n${queryIsbn ? `Запрошенный ISBN: ${queryIsbn}\n` : ''}\n` +
     `Данные (используй ВСЕ источники, каждый — отдельный источник):\n${blocks.join('\n\n')}`;
   const { prompt: parsePrompt } = resolveAiTaskConfig(S.settings, 'parse', AI_NORMALIZE_SYSTEM);
-  const content = await getAiClientForTask(S.settings, 'parse').complete({
-    messages: [{ role: 'system', content: parsePrompt }, { role: 'user', content: user }],
-    temperature: 0.2,
-    json: true,
-  });
-  const raw = extractJson(content);
-  if (!raw) throw new AiApiError('AI вернул данные, которые не удалось разобрать');
+  let raw = null;
+  let aiError = null;
+  try {
+    const content = await getAiClientForTask(S.settings, 'parse').complete({
+      messages: [{ role: 'system', content: parsePrompt }, { role: 'user', content: user }],
+      temperature: 0.2,
+      json: true,
+      maxTokens: 4096,
+    });
+    raw = extractJson(content);
+  } catch (e) {
+    aiError = e;
+  }
+  if (!raw) {
+    raw = buildDeterministicBookFallback({ query, pages, searchResults, queryIsbn });
+    if (!raw) {
+      if (aiError instanceof AiApiError) throw aiError;
+      throw new AiApiError('AI вернул данные, которые не удалось разобрать');
+    }
+  }
 
   // §9: подмешиваем сами страницы как источники, чтобы сохранить url/domain,
   // ISBN (для подтверждения §3) и предупреждения экстрактора.

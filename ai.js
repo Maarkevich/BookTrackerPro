@@ -758,12 +758,28 @@ export function getAiClient(profileOrSettings) {
           baseUrl: profile.endpoint,
         });
       }
-      const request = buildProviderChatRequest(provider, profile, {
-        messages, temperature, maxTokens, json: Boolean(json && capabilities.json),
+      const useJsonMode = Boolean(json && capabilities.json);
+      let request = buildProviderChatRequest(provider, profile, {
+        messages, temperature, maxTokens, json: useJsonMode,
       });
-      const response = await requestProviderJson(profile, request.path, {
-        method: 'POST', body: request.body, operation: 'chat', signal,
-      });
+      let response;
+      try {
+        response = await requestProviderJson(profile, request.path, {
+          method: 'POST', body: request.body, operation: 'chat', signal,
+        });
+      } catch (err) {
+        // Некоторые модели OpenRouter/OpenAI-compatible не поддерживают response_format: json_object (HTTP 400).
+        if (useJsonMode && err?.status === 400) {
+          request = buildProviderChatRequest(provider, profile, {
+            messages, temperature, maxTokens, json: false,
+          });
+          response = await requestProviderJson(profile, request.path, {
+            method: 'POST', body: request.body, operation: 'chat', signal,
+          });
+        } else {
+          throw err;
+        }
+      }
       const text = normalizeProviderCompletionText(provider, response);
       if (!text) {
         const reason = providerBlockedReason(provider, response);
@@ -785,7 +801,8 @@ export function getAiClient(profileOrSettings) {
         const messages = [
           {
             role: 'system',
-            content: systemPrompt || 'Найди в интернете актуальные страницы книг на официальных сайтах издательств и книжных магазинов (eksmo.ru, ast.ru, mann-ivanov-ferber.ru, rosman.ru, litres.ru, chitai-gorod.ru, bookvoed.ru, rsl.ru). Верни ссылки и краткое описание найденного.',
+            content: (systemPrompt || 'Найди в интернете актуальные страницы книг на официальных сайтах издательств и книжных магазинов (eksmo.ru, ast.ru, mann-ivanov-ferber.ru, rosman.ru, litres.ru, chitai-gorod.ru, bookvoed.ru, rsl.ru).')
+              + ` Верни до ${maxResults} разных результатов. В конце ответа (или в JSON) укажи найденные ссылки с названием книги, автором и кратким описанием.`,
           },
           { role: 'user', content: String(query).trim() },
         ];
@@ -926,7 +943,7 @@ export async function searchXkiro({ apiKey, query, maxResults = 5, baseUrl = AI_
  */
 export function extractJson(text) {
   if (!text) return null;
-  let s = String(text).trim();
+  let s = String(text).replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   if (!s) return null;
 
   const fence = s.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
