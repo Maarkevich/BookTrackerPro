@@ -77,6 +77,7 @@ import {
   DEFAULT_SHELVES_CONFIG, ensureShelvesConfig, renderShelvesView,
   renderShelvesSettingsMarkup, bindShelvesSettingsEvents,
   openShelvesSettingsModal, saveShelfAssetBlob, removeShelfAsset, getShelfAssetUrl,
+  openSpineCaptureAndCropModal,
 } from './shelves.js';
 import { captureQuoteByPhoto, checkOcrSupport, prepareOcrOffline, isOcrReadyOffline, isOcrActive } from './ocr.js';
 import {
@@ -1924,8 +1925,7 @@ function openBookForm(book = null) {
       <div class="form-group">
         <label>Изображение корешка (опционально)</label>
         <div class="flex gap-8 items-center" style="flex-wrap:wrap">
-          <input type="file" id="bf-spine-file" accept="image/*" class="hidden"/>
-          <button type="button" id="bf-spine-btn" class="btn-secondary" style="flex:1">${icon('image', 14)} Загрузить фото корешка</button>
+          <button type="button" id="bf-spine-btn" class="btn-secondary" style="flex:1">${icon('camera', 14)} Снять или подогнать корешок</button>
           <button type="button" id="bf-spine-clear" class="btn-secondary hidden" style="width:auto">Убрать</button>
         </div>
         <div id="bf-spine-status" class="form-hint">Если фото не загружено, корешок автоматически окрашивается в цвета обложки.</div>
@@ -2165,30 +2165,27 @@ function openBookForm(book = null) {
   // Изображение корешка в форме книги
   fb._pendingSpineBlob = null;
   fb._removeSpine = false;
-  const spineFileInp = fb.querySelector('#bf-spine-file');
   const spineClearBtn = fb.querySelector('#bf-spine-clear');
   const spineStatusEl = fb.querySelector('#bf-spine-status');
   if (b.id) {
     getShelfAssetUrl(`spine_${b.id}`).then((url) => {
       if (url && spineClearBtn && spineStatusEl) {
         spineClearBtn.classList.remove('hidden');
-        spineStatusEl.textContent = '✅ Для этой книги загружено своё изображение корешка.';
+        spineStatusEl.textContent = '✅ Для этой книги сохранено своё изображение корешка.';
       }
     }).catch(() => {});
   }
-  fb.querySelector('#bf-spine-btn')?.addEventListener('click', () => spineFileInp?.click());
-  spineFileInp?.addEventListener('change', () => {
-    const f = spineFileInp.files?.[0];
-    if (!f) return;
-    fb._pendingSpineBlob = f;
+  fb.querySelector('#bf-spine-btn')?.addEventListener('click', async () => {
+    const blob = await openSpineCaptureAndCropModal();
+    if (!blob) return;
+    fb._pendingSpineBlob = blob;
     fb._removeSpine = false;
     spineClearBtn?.classList.remove('hidden');
-    if (spineStatusEl) spineStatusEl.textContent = `📎 Выбран файл корешка: ${f.name} (сохранится с книгой)`;
+    if (spineStatusEl) spineStatusEl.textContent = '✅ Корешок подогнан (сохранится вместе с книгой)';
   });
   spineClearBtn?.addEventListener('click', () => {
     fb._pendingSpineBlob = null;
     fb._removeSpine = true;
-    if (spineFileInp) spineFileInp.value = '';
     spineClearBtn.classList.add('hidden');
     if (spineStatusEl) spineStatusEl.textContent = 'Корешок будет окрашен автоматически по обложке.';
   });
@@ -4347,11 +4344,29 @@ function openBookDetail(bookId) {
         <div class="book-meta">${book.sourceUrls.map(u => `<a class="text-small" href="${esc(safeLinkUrl(u))}" target="_blank" rel="noopener noreferrer">${esc(new URL(u).hostname)}</a>`).join(' · ')}</div>
       </div>` : ''}
     ${formatsHtml}
-    ${book.status === 'reading' && book.pageCount > 0 ? `
-      <div class="reading-progress">
-        <div class="reading-progress-bar"><div class="reading-progress-fill" style="width:${progress}%"></div></div>
-        <div class="reading-progress-text">Стр. ${book.currentPage} из ${book.pageCount} (${progress}%)</div>
-      </div>` : ''}
+    <div class="detail-section detail-pages-tracker">
+      <h3>${icon('bookOpen', 14)} Прочитанные страницы</h3>
+      ${book.pageCount > 0 ? `
+        <div class="reading-progress mb-8">
+          <div class="reading-progress-bar"><div class="reading-progress-fill" id="dp-bar-fill" style="width:${Math.min(100, progress)}%"></div></div>
+          <div class="reading-progress-text" id="dp-progress-text">Стр. ${book.currentPage || 0} из ${book.pageCount} (${Math.min(100, progress)}%)</div>
+        </div>
+      ` : `
+        <div class="text-small text-muted mb-8" id="dp-progress-text">Прочитано стр.: ${book.currentPage || 0} (укажите всего страниц для расчёта %)</div>
+      `}
+      <div class="dp-controls-row">
+        <input type="number" id="dp-current" value="${book.currentPage || 0}" min="0" inputmode="numeric" aria-label="Прочитано страниц" placeholder="Стр."/>
+        <span class="text-muted text-small">из</span>
+        <input type="number" id="dp-total" value="${book.pageCount || ''}" min="0" inputmode="numeric" aria-label="Всего страниц" placeholder="Всего"/>
+        <button type="button" id="dp-save" class="btn-primary btn-small" style="width:auto">${icon('check', 13)} ОК</button>
+      </div>
+      <div class="dp-quick-row mt-8">
+        <button type="button" class="btn-secondary btn-small" data-dp-add="10" style="width:auto">+10 стр.</button>
+        <button type="button" class="btn-secondary btn-small" data-dp-add="25" style="width:auto">+25 стр.</button>
+        <button type="button" class="btn-secondary btn-small" data-dp-add="50" style="width:auto">+50 стр.</button>
+        ${book.pageCount > 0 ? `<button type="button" class="btn-secondary btn-small" id="dp-finish-pages" style="width:auto">Все (${book.pageCount})</button>` : ''}
+      </div>
+    </div>
     ${book.description ? `<div class="detail-section"><h3>${icon('edit', 14)} Описание</h3><div class="detail-description">${esc(book.description)}</div></div>` : ''}
     ${tagsHtml}
     ${tropesHtml}
@@ -4439,6 +4454,43 @@ function openBookDetail(bookId) {
    const coverPh = db.querySelector('#detail-cover-ph');
    if (coverPh) coverPh.addEventListener('click', () => openCoverViewer(book));
    applyCoverFallback(db);
+
+  const dpCurrent = db.querySelector('#dp-current');
+  const dpTotal = db.querySelector('#dp-total');
+  const saveDetailPages = async (nextCur, nextTot) => {
+    let total = Math.max(0, parseInt(nextTot, 10) || 0);
+    let cur = Math.max(0, parseInt(nextCur, 10) || 0);
+    if (total > 0 && cur > total) cur = total;
+    book.currentPage = cur;
+    if (total > 0 || String(nextTot).trim() === '0') book.pageCount = total;
+    book.updatedAt = new Date().toISOString();
+    try {
+      await putBook(book);
+      await refreshData();
+      openBookDetail(book.id);
+      showToast(`📖 Прочитано: ${cur}${book.pageCount > 0 ? ' из ' + book.pageCount : ''} стр.`, 'success');
+    } catch {
+      showToast('❌ Не удалось сохранить страницы', 'error');
+    }
+  };
+  db.querySelector('#dp-save')?.addEventListener('click', () => {
+    saveDetailPages(dpCurrent?.value, dpTotal?.value);
+  });
+  [dpCurrent, dpTotal].forEach((inp) => {
+    inp?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); saveDetailPages(dpCurrent?.value, dpTotal?.value); }
+    });
+  });
+  db.querySelectorAll('[data-dp-add]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const delta = parseInt(btn.dataset.dpAdd, 10) || 0;
+      const cur = (parseInt(dpCurrent?.value, 10) || 0) + delta;
+      saveDetailPages(cur, dpTotal?.value);
+    });
+  });
+  db.querySelector('#dp-finish-pages')?.addEventListener('click', () => {
+    saveDetailPages(book.pageCount, book.pageCount);
+  });
 
   db.querySelector('.status-btn').addEventListener('click', (e) => {
     e.stopPropagation();
@@ -5526,7 +5578,7 @@ function renderSettingsTab() {
     </div>
     <div class="settings-section">
       <h3>${icon('gear', 15)} О приложении</h3>
-      <p class="hint">Book Tracker Pro v3.9.10 · Трекер книг для бук-блогера · Работает оффлайн</p>
+      <p class="hint">Book Tracker Pro v3.9.11 · Трекер книг для бук-блогера · Работает оффлайн</p>
     </div>
   `;
 

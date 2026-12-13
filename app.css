@@ -2175,10 +2175,27 @@ details summary:hover { color: var(--accent); }
   flex-shrink: 0;
 }
 
+/* ── Быстрая отметка прочитанных страниц в карточке книги ── */
+.dp-controls-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dp-controls-row input[type="number"] {
+  width: 92px;
+  text-align: center;
+  font-weight: 700;
+}
+.dp-quick-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
 /* ── Сцена полок и фоны ── */
 .shelves-stage {
   border-radius: 14px;
-  padding: 14px 0 22px;
+  padding: 12px 0 24px;
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.06);
   box-shadow: inset 0 12px 32px rgba(0, 0, 0, 0.45);
@@ -2209,15 +2226,19 @@ details summary:hover { color: var(--accent); }
     radial-gradient(circle at 80% 10%, rgba(120, 150, 220, 0.12), transparent 45%),
     linear-gradient(180deg, #151a26, #0d1017);
 }
+.shelves-bg-custom {
+  background-color: #1a120c;
+  background-repeat: no-repeat;
+}
 .shelves-manual-bar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 0 12px 10px;
+  padding: 0 12px 8px;
 }
 
-/* ── Полка, доска, латунная табличка ── */
+/* ── Полка, доска, табличка с настраиваемым цветом ── */
 .shelf-unit {
   margin-bottom: 18px;
 }
@@ -2225,10 +2246,16 @@ details summary:hover { color: var(--accent); }
   display: flex;
   align-items: flex-end;
   gap: 4px;
-  padding: 16px 14px 0;
-  min-height: 196px;
+  padding: 18px 16px 0;
+  min-height: 202px;
   overflow-x: auto;
+  overflow-y: visible;
   scrollbar-width: none;
+  scroll-behavior: auto;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x pan-y;
+}
+.shelf-row.is-scrubbing {
   touch-action: pan-y;
 }
 .shelf-row::-webkit-scrollbar { display: none; }
@@ -2266,18 +2293,16 @@ details summary:hover { color: var(--accent); }
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  padding: 2px 12px;
+  padding: 2px 13px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 232, 179, 0.45);
-  background: linear-gradient(180deg, #c69f59 0%, #9b7638 100%);
-  color: #20150a;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: var(--plaque-bg, #b89149);
+  background-image: linear-gradient(180deg, rgba(255,255,255,0.16) 0%, rgba(0,0,0,0.18) 100%);
+  color: var(--plaque-fg, #1e140a);
   font-size: .74rem;
   font-weight: 800;
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+  box-shadow: 0 2px 7px rgba(0, 0, 0, 0.6);
   max-width: 86%;
-  cursor: default;
-}
-.shelf-plaque.is-editable {
   cursor: pointer;
 }
 .shelf-plaque-text {
@@ -2286,8 +2311,26 @@ details summary:hover { color: var(--accent); }
   white-space: nowrap;
 }
 .shelf-plaque-count {
-  opacity: .72;
+  opacity: .75;
   font-size: .7rem;
+}
+.plaque-color-presets {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+.plaque-color-dot {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 2px solid rgba(255,255,255,0.22);
+  cursor: pointer;
+  padding: 0;
+}
+.plaque-color-dot.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px rgba(245, 166, 35, 0.45);
 }
 
 /* ── Гирлянды от левого до правого края ── */
@@ -2336,29 +2379,32 @@ details summary:hover { color: var(--accent); }
   text-shadow: 0 0 8px rgba(255, 215, 110, 0.9);
 }
 
-/* ── Корешки книг и обложки на полке ── */
+/* ── Корешки книг (без горизонтальных полос, адаптивный шрифт, мягкая волна) ── */
 .shelf-book {
   position: relative;
   flex-shrink: 0;
-  width: var(--book-w, 38px);
+  width: var(--book-w, 40px);
   height: var(--book-h, 174px);
   cursor: pointer;
   user-select: none;
+  will-change: transform;
   transform-origin: bottom center;
-  transform: translateX(var(--shelf-shift, 0px)) scale(1);
-  transition: transform .18s cubic-bezier(.22,.8,.28,1), box-shadow .18s;
+  transform: translate3d(var(--shelf-shift, 0px), var(--book-lift, 0px), 0) scale(var(--book-scale, 1));
+  transition: transform .28s cubic-bezier(.22, 1, .36, 1), box-shadow .24s ease;
+}
+.shelf-row.is-scrubbing .shelf-book {
+  transition: transform .09s cubic-bezier(.2, .85, .35, 1), box-shadow .15s ease;
 }
 .shelf-book.is-focused {
   z-index: 4;
-  transform: translateX(0px) translateY(-10px) scale(1.13);
-  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.75);
+  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.72);
 }
 .shelf-book-spine {
-  border-radius: 3px 3px 1px 1px;
+  border-radius: 3.5px 3.5px 1.5px 1.5px;
   background: linear-gradient(90deg,
     var(--spine-bg-dark, #382218) 0%,
-    var(--spine-bg, #5e3b29) 18%,
-    var(--spine-bg, #5e3b29) 80%,
+    var(--spine-bg, #5e3b29) 16%,
+    var(--spine-bg, #5e3b29) 84%,
     var(--spine-bg-dark, #382218) 100%);
   color: var(--spine-fg, #f6e7cb);
   display: flex;
@@ -2366,16 +2412,8 @@ details summary:hover { color: var(--accent); }
   align-items: center;
   justify-content: space-between;
   padding: 7px 3px 6px;
-  box-shadow: inset 1px 0 0 rgba(255,255,255,0.18), inset -1px 0 0 rgba(0,0,0,0.45), 2px 0 6px rgba(0,0,0,0.45);
+  box-shadow: inset 1px 0 1px rgba(255,255,255,0.16), inset -1px 0 1px rgba(0,0,0,0.42), 2px 0 6px rgba(0,0,0,0.42);
   overflow: hidden;
-}
-.shelf-spine-bands {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background:
-    linear-gradient(180deg, transparent 24px, rgba(255,255,255,0.16) 24px 25px, transparent 25px),
-    linear-gradient(0deg, transparent 22px, rgba(255,255,255,0.16) 22px 23px, transparent 23px);
 }
 .shelf-spine-author {
   font-size: .56rem;
@@ -2399,18 +2437,35 @@ details summary:hover { color: var(--accent); }
   flex: 1;
   writing-mode: vertical-rl;
   transform: rotate(180deg);
-  font-size: .74rem;
   font-weight: 800;
   letter-spacing: .01em;
-  line-height: 1.05;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-height: calc(100% - 42px);
+  max-height: calc(100% - 40px);
+  max-width: 100%;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 1px;
+  overflow: hidden;
   z-index: 1;
+}
+.shelf-spine-title.is-short {
+  font-size: .95rem;
+  line-height: 1.05;
+}
+.shelf-spine-title.is-medium {
+  font-size: .77rem;
+  line-height: 1.06;
+}
+.shelf-spine-title.is-long {
+  font-size: .64rem;
+  line-height: 1.08;
+}
+.shelf-spine-title-line {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-height: 100%;
 }
 .shelf-spine-num {
   font-size: .64rem;
@@ -2423,7 +2478,7 @@ details summary:hover { color: var(--accent); }
   width: 100%;
   height: 100%;
   object-fit: cover;
-  border-radius: 3px 3px 1px 1px;
+  border-radius: 3.5px 3.5px 1.5px 1.5px;
   display: block;
 }
 .shelf-book-face {
@@ -2462,9 +2517,18 @@ details summary:hover { color: var(--accent); }
   display: block;
 }
 
-/* ── 3D-разворот книги на 90° ── */
+/* ── 2-фазный 3D-разворот книги на 90° с размытием фона и отложенным UI ── */
 .shelf-flip-overlay {
-  perspective: 1100px;
+  perspective: 1200px;
+  background: rgba(12, 8, 5, 0.62);
+  backdrop-filter: blur(11px);
+  -webkit-backdrop-filter: blur(11px);
+  transition: background-color .38s ease, backdrop-filter .38s ease, -webkit-backdrop-filter .38s ease;
+}
+.shelf-flip-overlay.is-backdrop-entering {
+  background: rgba(12, 8, 5, 0.02);
+  backdrop-filter: blur(0px);
+  -webkit-backdrop-filter: blur(0px);
 }
 .shelf-flip-stage {
   display: flex;
@@ -2476,29 +2540,70 @@ details summary:hover { color: var(--accent); }
 }
 .shelf-flip-card {
   width: min(92vw, 360px);
-  background: var(--bg-card);
-  border: 1px solid var(--border);
-  border-radius: 16px;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 18px;
   padding: 16px;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 12px;
-  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.75);
-  transform: rotateY(0deg) scale(1);
-  opacity: 1;
-  transition: transform .36s cubic-bezier(.2,.9,.3,1), opacity .24s ease;
+  box-shadow: none;
+  transition: background-color .28s ease, border-color .28s ease, box-shadow .28s ease;
 }
-.shelf-flip-card.is-entering {
-  transform: rotateY(-90deg) scale(0.55);
-  opacity: 0.2;
+.shelf-flip-card.is-ui-visible {
+  background: var(--bg-card);
+  border-color: var(--border);
+  box-shadow: 0 24px 52px rgba(0, 0, 0, 0.78);
+}
+.shelf-flip-3d-book {
+  position: relative;
+  width: min(62vw, 222px);
+  aspect-ratio: 2 / 3;
+  transform-style: preserve-3d;
+  transform: translate3d(0, 0, 0) scale(1) rotateY(0deg);
+  transition: transform .46s cubic-bezier(.2, .92, .26, 1);
+  will-change: transform;
+}
+.shelf-flip-card.is-flipping .shelf-flip-3d-book {
+  transform: var(--flip-start, translate3d(0, 24px, 0) scale(0.46) rotateY(-88deg));
+}
+.shelf-flip-3d-spine {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 34px;
+  background: var(--spine-bg, #5e3b29);
+  color: var(--spine-fg, #f6e7cb);
+  transform-origin: left center;
+  transform: rotateY(90deg);
+  border-radius: 3px 0 0 3px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: inset -3px 0 8px rgba(0,0,0,0.45);
+}
+.shelf-flip-3d-spine img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.shelf-flip-3d-spine span {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: .72rem;
+  font-weight: 800;
+  white-space: nowrap;
 }
 .shelf-flip-cover-wrap {
-  width: min(62vw, 220px);
-  aspect-ratio: 2 / 3;
+  width: 100%;
+  height: 100%;
   border-radius: 10px;
   overflow: hidden;
-  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.65);
+  backface-visibility: hidden;
+  box-shadow: 0 16px 34px rgba(0, 0, 0, 0.72);
 }
 .shelf-flip-cover {
   width: 100%;
@@ -2509,6 +2614,15 @@ details summary:hover { color: var(--accent); }
 .shelf-flip-meta {
   width: 100%;
   text-align: center;
+  opacity: 0;
+  transform: translateY(10px);
+  pointer-events: none;
+  transition: opacity .26s ease, transform .26s cubic-bezier(.22, 1, .36, 1);
+}
+.shelf-flip-card.is-ui-visible .shelf-flip-meta {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
 }
 .shelf-flip-title {
   font-weight: 800;
@@ -2534,7 +2648,188 @@ details summary:hover { color: var(--accent); }
   width: 100%;
 }
 
-/* ── Настройки полок, кроппер, выбор размера декора ── */
+/* ── Вертикальный прямоугольный кроппер фона полок (9:16) ── */
+.shelf-crop-portrait-wrap {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  background: #0d0a08;
+  border-radius: 12px;
+  padding: 10px;
+  border: 1px solid var(--border);
+}
+.shelf-crop-frame {
+  height: min(48dvh, 340px);
+  aspect-ratio: 9 / 16;
+  width: auto;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 2px solid var(--accent);
+  background: #140f0b;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+  touch-action: none;
+  cursor: grab;
+}
+.shelf-crop-frame canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* ── Экран камеры корешка (с рамкой) и редактор «Границы снимка» (4 угла) ── */
+.spine-cam-overlay,
+.spine-crop-overlay {
+  background: #0b0908;
+  padding: 0;
+}
+.spine-cam-screen {
+  width: 100%;
+  height: 100dvh;
+  max-width: 560px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  background: #0f0c0a;
+}
+.spine-cam-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 16px;
+  flex-shrink: 0;
+}
+.spine-cam-pill,
+.spine-crop-heading {
+  font-weight: 800;
+  font-size: .92rem;
+  color: var(--text-primary);
+  background: rgba(255,255,255,0.08);
+  padding: 6px 16px;
+  border-radius: 999px;
+}
+.spine-cam-viewport {
+  position: relative;
+  flex: 1;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #070504;
+}
+.spine-cam-viewport video {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.spine-cam-guide-frame {
+  position: absolute;
+  width: 22%;
+  min-width: 68px;
+  max-width: 112px;
+  height: 72%;
+  border: 2px dashed rgba(255, 245, 220, 0.92);
+  border-radius: 8px;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.56);
+  pointer-events: none;
+}
+.spine-cam-hint {
+  position: absolute;
+  bottom: 18px;
+  left: 16px;
+  right: 16px;
+  text-align: center;
+  font-size: .84rem;
+  font-weight: 700;
+  color: #f5efe6;
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+}
+.spine-cam-bottombar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 24px calc(20px + env(safe-area-inset-bottom, 0px));
+  background: #0f0c0a;
+  flex-shrink: 0;
+}
+.spine-cam-gal-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  border: none;
+  color: var(--text-primary);
+  font-size: .75rem;
+  cursor: pointer;
+  width: 64px;
+}
+.spine-cam-shutter {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  background: #fff;
+  border: 5px solid rgba(255, 255, 255, 0.32);
+  box-shadow: 0 0 0 2px #0f0c0a inset;
+  cursor: pointer;
+}
+.spine-cam-shutter:disabled {
+  opacity: .35;
+  cursor: not-allowed;
+}
+.spine-crop-workspace {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  overflow: hidden;
+  background: #080605;
+}
+.spine-crop-stage {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+  max-height: 100%;
+  touch-action: none;
+}
+#sc-photo-canvas {
+  max-width: min(92vw, 500px);
+  max-height: 68dvh;
+  width: auto;
+  height: auto;
+  display: block;
+  border-radius: 8px;
+}
+.spine-crop-box {
+  position: absolute;
+  border: 2.5px solid #f0c24b;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.58);
+  border-radius: 4px;
+  cursor: move;
+  touch-action: none;
+}
+.sc-handle {
+  position: absolute;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #fff6d6;
+  border: 3px solid #eab538;
+  box-shadow: 0 2px 6px rgba(0,0,0,0.65);
+}
+.sc-handle[data-h="tl"] { top: -11px; left: -11px; cursor: nwse-resize; }
+.sc-handle[data-h="tr"] { top: -11px; right: -11px; cursor: nesw-resize; }
+.sc-handle[data-h="bl"] { bottom: -11px; left: -11px; cursor: nesw-resize; }
+.sc-handle[data-h="br"] { bottom: -11px; right: -11px; cursor: nwse-resize; }
+.spine-crop-actions {
+  display: flex;
+  gap: 12px;
+  padding: 14px 18px calc(18px + env(safe-area-inset-bottom, 0px));
+  background: #0f0c0a;
+}
+
+/* ── Свотчи, выбор декора и список книг на полке ── */
 .shelf-swatch-row {
   display: flex;
   flex-wrap: wrap;
@@ -2553,20 +2848,6 @@ details summary:hover { color: var(--accent); }
 .shelf-swatch.active {
   border-color: var(--accent);
   box-shadow: 0 0 0 1.5px var(--accent);
-}
-.shelf-crop-frame {
-  width: 100%;
-  max-height: 320px;
-  overflow: hidden;
-  border-radius: 10px;
-  border: 1px solid var(--border);
-  background: #0d0a08;
-}
-.shelf-crop-frame img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
 }
 .dc-presets-grid {
   display: grid;
@@ -2613,7 +2894,7 @@ details summary:hover { color: var(--accent); }
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 260px;
+  max-height: 240px;
   overflow-y: auto;
   border: 1px solid var(--border);
   border-radius: 8px;
