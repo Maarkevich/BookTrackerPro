@@ -14,7 +14,7 @@ const BASE = '/BookTrackerPro';
 
 // Имя кеша — МЕНЯЕТСЯ при каждом обновлении!
 // Должно совпадать с полем "cache" в version.json
-const CACHE_NAME = 'btp-v3.9.9';
+const CACHE_NAME = 'btp-v3.9.10';
 
 const COVER_CACHE_NAME = 'btp-covers-v1';
 // 🔖 3.8.6: btp-ocr-v1 → btp-ocr-v2 — в v1 на устройствах могли
@@ -49,6 +49,7 @@ const SHELL_ASSETS = [
   `${BASE}/collections.js`,
   `${BASE}/challenges.js`,
   `${BASE}/series.js`,
+  `${BASE}/shelves.js`,
   `${BASE}/sw-register.js`,
   `${BASE}/icon-192.png`,
   `${BASE}/icon-512.png`,

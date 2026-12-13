@@ -2127,3 +2127,502 @@ details summary:hover { color: var(--accent); }
   margin-top: 6px;
   line-height: 1.35;
 }
+
+/* ── Переключатель главного экрана: Список / Полки ── */
+.home-mode-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  overflow-x: auto;
+}
+.home-mode-switch {
+  display: inline-flex;
+  background: var(--bg-input);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px;
+  flex-shrink: 0;
+}
+.home-mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-weight: 700;
+  font-size: .82rem;
+  padding: 5px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background .15s, color .15s;
+}
+.home-mode-btn.active {
+  background: var(--accent);
+  color: #161210;
+}
+.home-shelf-select {
+  width: auto;
+  min-width: 120px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font-size: .82rem;
+  font-weight: 600;
+}
+.home-shelf-gear {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
+}
+
+/* ── Сцена полок и фоны ── */
+.shelves-stage {
+  border-radius: 14px;
+  padding: 14px 0 22px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 12px 32px rgba(0, 0, 0, 0.45);
+}
+.shelves-bg-wood-dark {
+  background:
+    repeating-linear-gradient(90deg, rgba(255,255,255,0.015) 0 2px, transparent 2px 18px),
+    linear-gradient(180deg, #251912 0%, #170f0a 100%);
+}
+.shelves-bg-brick {
+  background-color: #2b1511;
+  background-image:
+    linear-gradient(335deg, rgba(0,0,0,0.35) 23px, transparent 23px),
+    linear-gradient(155deg, rgba(0,0,0,0.35) 23px, transparent 23px),
+    linear-gradient(335deg, rgba(255,180,140,0.05) 23px, transparent 23px),
+    linear-gradient(155deg, rgba(255,180,140,0.05) 23px, transparent 23px);
+  background-size: 58px 58px;
+  background-position: 0 2px, 4px 35px, 29px 31px, 34px 6px;
+}
+.shelves-bg-damask {
+  background:
+    radial-gradient(circle at 50% 0%, rgba(232, 163, 61, 0.09), transparent 60%),
+    repeating-linear-gradient(45deg, rgba(212, 175, 110, 0.04) 0 10px, transparent 10px 20px),
+    linear-gradient(180deg, #2b2219, #1b150f);
+}
+.shelves-bg-night {
+  background:
+    radial-gradient(circle at 80% 10%, rgba(120, 150, 220, 0.12), transparent 45%),
+    linear-gradient(180deg, #151a26, #0d1017);
+}
+.shelves-manual-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 12px 10px;
+}
+
+/* ── Полка, доска, латунная табличка ── */
+.shelf-unit {
+  margin-bottom: 18px;
+}
+.shelf-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  padding: 16px 14px 0;
+  min-height: 196px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  touch-action: pan-y;
+}
+.shelf-row::-webkit-scrollbar { display: none; }
+.shelf-empty-hint {
+  color: var(--text-muted);
+  font-size: .82rem;
+  padding: 20px 8px;
+  opacity: .75;
+}
+.shelf-plank {
+  position: relative;
+  height: 22px;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 10px 18px rgba(0, 0, 0, 0.65), inset 0 2px 2px rgba(255, 255, 255, 0.16);
+}
+.shelf-plank-oak-dark {
+  background: linear-gradient(180deg, #6e4a2e 0%, #4a301c 65%, #2b1b0f 100%);
+}
+.shelf-plank-oak-light {
+  background: linear-gradient(180deg, #9c7248 0%, #745230 65%, #4a331d 100%);
+}
+.shelf-plank-mahogany {
+  background: linear-gradient(180deg, #6d3224 0%, #4a1f16 65%, #2b110c 100%);
+}
+.shelf-plank-ebony {
+  background: linear-gradient(180deg, #3c3835 0%, #262321 65%, #141210 100%);
+}
+
+.shelf-plaque {
+  position: relative;
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 232, 179, 0.45);
+  background: linear-gradient(180deg, #c69f59 0%, #9b7638 100%);
+  color: #20150a;
+  font-size: .74rem;
+  font-weight: 800;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+  max-width: 86%;
+  cursor: default;
+}
+.shelf-plaque.is-editable {
+  cursor: pointer;
+}
+.shelf-plaque-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.shelf-plaque-count {
+  opacity: .72;
+  font-size: .7rem;
+}
+
+/* ── Гирлянды от левого до правого края ── */
+.shelf-garland {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 18px;
+  height: 34px;
+  pointer-events: none;
+  z-index: 2;
+}
+.shelf-garland-wire {
+  width: 100%;
+  height: 28px;
+  display: block;
+}
+.shelf-bulb {
+  position: absolute;
+  transform: translate(-50%, -50%);
+}
+.shelf-bulb-warm {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ffe699;
+  box-shadow: 0 0 8px 3px rgba(255, 208, 96, 0.85);
+}
+.shelf-bulb-edison {
+  width: 9px;
+  height: 13px;
+  border-radius: 45% 45% 50% 50%;
+  background: radial-gradient(circle at 50% 45%, #fff5c0, #f5a623);
+  box-shadow: 0 0 12px 4px rgba(245, 166, 35, 0.7);
+}
+.shelf-bulb-ivy {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ffd97d;
+  box-shadow: 0 0 8px 2px rgba(255, 217, 125, 0.75), -5px -2px 0 1px #3a6b35, 5px -2px 0 1px #4c8444;
+}
+.shelf-bulb-star {
+  color: #ffe399;
+  font-size: 11px;
+  text-shadow: 0 0 8px rgba(255, 215, 110, 0.9);
+}
+
+/* ── Корешки книг и обложки на полке ── */
+.shelf-book {
+  position: relative;
+  flex-shrink: 0;
+  width: var(--book-w, 38px);
+  height: var(--book-h, 174px);
+  cursor: pointer;
+  user-select: none;
+  transform-origin: bottom center;
+  transform: translateX(var(--shelf-shift, 0px)) scale(1);
+  transition: transform .18s cubic-bezier(.22,.8,.28,1), box-shadow .18s;
+}
+.shelf-book.is-focused {
+  z-index: 4;
+  transform: translateX(0px) translateY(-10px) scale(1.13);
+  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.75);
+}
+.shelf-book-spine {
+  border-radius: 3px 3px 1px 1px;
+  background: linear-gradient(90deg,
+    var(--spine-bg-dark, #382218) 0%,
+    var(--spine-bg, #5e3b29) 18%,
+    var(--spine-bg, #5e3b29) 80%,
+    var(--spine-bg-dark, #382218) 100%);
+  color: var(--spine-fg, #f6e7cb);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 3px 6px;
+  box-shadow: inset 1px 0 0 rgba(255,255,255,0.18), inset -1px 0 0 rgba(0,0,0,0.45), 2px 0 6px rgba(0,0,0,0.45);
+  overflow: hidden;
+}
+.shelf-spine-bands {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background:
+    linear-gradient(180deg, transparent 24px, rgba(255,255,255,0.16) 24px 25px, transparent 25px),
+    linear-gradient(0deg, transparent 22px, rgba(255,255,255,0.16) 22px 23px, transparent 23px);
+}
+.shelf-spine-author {
+  font-size: .56rem;
+  line-height: 1.08;
+  font-weight: 700;
+  text-align: center;
+  max-width: 100%;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  opacity: .9;
+  z-index: 1;
+}
+.shelf-spine-author span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+.shelf-spine-title {
+  flex: 1;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font-size: .74rem;
+  font-weight: 800;
+  letter-spacing: .01em;
+  line-height: 1.05;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-height: calc(100% - 42px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 1;
+}
+.shelf-spine-num {
+  font-size: .64rem;
+  font-weight: 800;
+  min-height: 12px;
+  opacity: .92;
+  z-index: 1;
+}
+.shelf-spine-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: 3px 3px 1px 1px;
+  display: block;
+}
+.shelf-book-face {
+  border-radius: 4px;
+  overflow: hidden;
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.65);
+}
+.shelf-face-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.shelf-bookmark-ribbon {
+  position: absolute;
+  top: -6px;
+  right: 6px;
+  width: 7px;
+  height: 15px;
+  background: #b83227;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 72%, 0 100%);
+  z-index: 2;
+  box-shadow: 0 2px 4px rgba(0,0,0,0.5);
+}
+
+/* ── Декор на полке ── */
+.shelf-decor {
+  flex-shrink: 0;
+  display: flex;
+  align-items: flex-end;
+  filter: drop-shadow(0 4px 6px rgba(0, 0, 0, 0.55));
+}
+.shelf-decor-img {
+  width: auto;
+  object-fit: contain;
+  display: block;
+}
+
+/* ── 3D-разворот книги на 90° ── */
+.shelf-flip-overlay {
+  perspective: 1100px;
+}
+.shelf-flip-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 16px;
+}
+.shelf-flip-card {
+  width: min(92vw, 360px);
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  box-shadow: 0 24px 48px rgba(0, 0, 0, 0.75);
+  transform: rotateY(0deg) scale(1);
+  opacity: 1;
+  transition: transform .36s cubic-bezier(.2,.9,.3,1), opacity .24s ease;
+}
+.shelf-flip-card.is-entering {
+  transform: rotateY(-90deg) scale(0.55);
+  opacity: 0.2;
+}
+.shelf-flip-cover-wrap {
+  width: min(62vw, 220px);
+  aspect-ratio: 2 / 3;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.65);
+}
+.shelf-flip-cover {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.shelf-flip-meta {
+  width: 100%;
+  text-align: center;
+}
+.shelf-flip-title {
+  font-weight: 800;
+  font-size: 1.05rem;
+}
+.shelf-flip-author {
+  font-size: .88rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+.shelf-flip-badges {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.shelf-flip-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+  width: 100%;
+}
+
+/* ── Настройки полок, кроппер, выбор размера декора ── */
+.shelf-swatch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.shelf-swatch {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  color: #f4ece1;
+  font-size: .75rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-shadow: 0 1px 3px rgba(0,0,0,0.85);
+}
+.shelf-swatch.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+.shelf-crop-frame {
+  width: 100%;
+  max-height: 320px;
+  overflow: hidden;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: #0d0a08;
+}
+.shelf-crop-frame img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.dc-presets-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(92px, 1fr));
+  gap: 8px;
+}
+.dc-preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  font-size: .72rem;
+  cursor: pointer;
+}
+.dc-preset-btn.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.dc-size-stage {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: linear-gradient(180deg, #251912, #170f0a);
+  padding-top: 14px;
+  overflow: hidden;
+}
+.dc-size-shelf {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  gap: 14px;
+  padding: 0 16px;
+  min-height: 184px;
+}
+.dc-preview-box {
+  display: flex;
+  align-items: flex-end;
+}
+.ms-book-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px;
+}
+.ms-book-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: .84rem;
+  cursor: pointer;
+}

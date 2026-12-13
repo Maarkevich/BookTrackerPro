@@ -440,7 +440,10 @@ export async function deleteBookCascade(bookId) {
       // 1) книга
       booksStore.delete(bookId);
       // 2) обложка
-      if (withStore('covers')) tx.objectStore('covers').delete(bookId);
+      if (withStore('covers')) {
+        tx.objectStore('covers').delete(bookId);
+        tx.objectStore('covers').delete(`spine_${bookId}`);
+      }
 
       // 3) фильтрация bookIds во всех подборках и челленджах
       const filterRefs = (storeName) => {
@@ -1037,7 +1040,7 @@ export function sanitizeSettingsForExport(settings) {
     'defaultCurrency', 'showPriceInCards', 'showPriceInDetail', 'showPriceInStats',
     // 🆕 v3.9.1: настройки видимости продажи — переносятся через экспорт/импорт
     'showSaleInCards', 'showSaleInDetail', 'showSaleInStats',
-    'exchangeRates', 'ratesUpdated', 'ai',
+    'exchangeRates', 'ratesUpdated', 'ai', 'homeViewMode', 'shelves',
   ];
   if (!settings || typeof settings !== 'object') return {};
   const out = {};

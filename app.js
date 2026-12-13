@@ -73,6 +73,11 @@ import {
   getSeriesList, renderSeriesList, renderSeriesDetail,
   attachSeriesAutocomplete, getSeriesTotal
 } from './series.js';
+import {
+  DEFAULT_SHELVES_CONFIG, ensureShelvesConfig, renderShelvesView,
+  renderShelvesSettingsMarkup, bindShelvesSettingsEvents,
+  openShelvesSettingsModal, saveShelfAssetBlob, removeShelfAsset, getShelfAssetUrl,
+} from './shelves.js';
 import { captureQuoteByPhoto, checkOcrSupport, prepareOcrOffline, isOcrReadyOffline, isOcrActive } from './ocr.js';
 import {
   extractBookPreview, checkMicrolinkStatus, clearPreviewCache, setMicrolinkApiKey
@@ -152,6 +157,8 @@ const S = {
     showSaleInCards: true, showSaleInDetail: true, showSaleInStats: true, // 🆕 v3.9.1
     exchangeRates: { USD: 90, EUR: 98, KZT: 0.18, UAH: 2.2, GBP: 115 },
     ratesUpdated: '',
+    homeViewMode: 'list',
+    shelves: { ...DEFAULT_SHELVES_CONFIG },
   },
   currentTab: 'books',
   bookFilter: 'all',
@@ -1217,7 +1224,26 @@ function renderBooksTab() {
   }
   const prevScrollY = window.scrollY || document.documentElement.scrollTop || 0;
 
+  const homeMode = S.settings.homeViewMode === 'shelves' ? 'shelves' : 'list';
+  const shelfCfg = ensureShelvesConfig(S.settings.shelves);
+
   mc.innerHTML = `
+    <div class="home-mode-bar no-scrollbar">
+      <div class="home-mode-switch" role="tablist" aria-label="Режим главного экрана">
+        <button type="button" class="home-mode-btn ${homeMode === 'list' ? 'active' : ''}" data-home-mode="list" role="tab" aria-selected="${homeMode === 'list'}">Список</button>
+        <button type="button" class="home-mode-btn ${homeMode === 'shelves' ? 'active' : ''}" data-home-mode="shelves" role="tab" aria-selected="${homeMode === 'shelves'}">Полки</button>
+      </div>
+      ${homeMode === 'shelves' ? `
+        <select id="home-shelf-grouping" class="home-shelf-select" aria-label="Сортировка полок">
+          <option value="series" ${shelfCfg.grouping === 'series' ? 'selected' : ''}>По сериям</option>
+          <option value="collections" ${shelfCfg.grouping === 'collections' ? 'selected' : ''}>По подборкам</option>
+          <option value="manual" ${shelfCfg.grouping === 'manual' ? 'selected' : ''}>Вручную</option>
+        </select>
+        <button type="button" id="home-shelf-settings" class="icon-btn home-shelf-gear" aria-label="Настройка полок" title="Настройка полок">
+          ${icon('gear', 16)}
+        </button>
+      ` : ''}
+    </div>
     <div class="filter-bar no-scrollbar">
       ${filters.map(f => `
         <button class="filter-chip ${S.bookFilter === f.id && !S.activeFilter ? 'active' : ''}"
@@ -1230,6 +1256,31 @@ function renderBooksTab() {
     </div>
   `;
 
+  mc.querySelectorAll('[data-home-mode]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const mode = btn.dataset.homeMode === 'shelves' ? 'shelves' : 'list';
+      if (S.settings.homeViewMode === mode) return;
+      S.settings.homeViewMode = mode;
+      await saveAppSettings();
+      renderBooksTab();
+    });
+  });
+
+  const updateShelvesConfig = async (nextCfg) => {
+    S.settings.shelves = ensureShelvesConfig(nextCfg);
+    await saveAppSettings();
+    renderBooksTab();
+  };
+
+  mc.querySelector('#home-shelf-grouping')?.addEventListener('change', (e) => {
+    updateShelvesConfig({ ...shelfCfg, grouping: e.target.value });
+  });
+  mc.querySelector('#home-shelf-settings')?.addEventListener('click', () => {
+    openShelvesSettingsModal(S.books, S.collections, S.settings, {
+      onUpdateConfig: updateShelvesConfig,
+    });
+  });
+
   // 🔖 3.8.6: AI-рекомендации на основе библиотеки / текущего фильтра
   const aiRecsBtn = mc.querySelector('#ai-recs-btn');
   if (aiRecsBtn) {
@@ -1238,8 +1289,16 @@ function renderBooksTab() {
 
   const listHost = document.createElement('div');
   mc.appendChild(listHost);
-   renderBookList(listHost, books, S.booksLimit);
-   applyCoverFallback(listHost);
+  if (homeMode === 'shelves') {
+    renderShelvesView(listHost, books, S.collections, S.settings, {
+      onOpenBook: (id) => openBookDetail(id),
+      onUpdateConfig: updateShelvesConfig,
+      onRerender: () => renderBooksTab(),
+    });
+  } else {
+    renderBookList(listHost, books, S.booksLimit);
+    applyCoverFallback(listHost);
+  }
 
    mc.querySelectorAll('.filter-chip').forEach(chip => {
 
@@ -1853,6 +1912,26 @@ function openBookForm(book = null) {
       </div>
     </div>
 
+    <div class="form-section">
+      <h3>${icon('layers', 15)} Вид на книжной полке</h3>
+      <div class="form-group">
+        <label>Как ставить книгу на полку</label>
+        <select id="bf-shelf-display">
+          <option value="spine" ${ensureShelvesConfig(S.settings.shelves).bookDisplay[b.id] !== 'cover' ? 'selected' : ''}>Корешком вперёд</option>
+          <option value="cover" ${ensureShelvesConfig(S.settings.shelves).bookDisplay[b.id] === 'cover' ? 'selected' : ''}>Обложкой вперёд</option>
+        </select>
+      </div>
+      <div class="form-group">
+        <label>Изображение корешка (опционально)</label>
+        <div class="flex gap-8 items-center" style="flex-wrap:wrap">
+          <input type="file" id="bf-spine-file" accept="image/*" class="hidden"/>
+          <button type="button" id="bf-spine-btn" class="btn-secondary" style="flex:1">${icon('image', 14)} Загрузить фото корешка</button>
+          <button type="button" id="bf-spine-clear" class="btn-secondary hidden" style="width:auto">Убрать</button>
+        </div>
+        <div id="bf-spine-status" class="form-hint">Если фото не загружено, корешок автоматически окрашивается в цвета обложки.</div>
+      </div>
+    </div>
+
     <!-- 🆕 v3.8.5: Метка полки -->
     <div class="form-section">
       <h3>${icon('tag', 15)} Метка полки</h3>
@@ -2082,6 +2161,37 @@ function openBookForm(book = null) {
   }
   fb.querySelector('#bf-cover').addEventListener('input', debounce(updateCoverPreview, 400));
   updateCoverPreview();
+
+  // Изображение корешка в форме книги
+  fb._pendingSpineBlob = null;
+  fb._removeSpine = false;
+  const spineFileInp = fb.querySelector('#bf-spine-file');
+  const spineClearBtn = fb.querySelector('#bf-spine-clear');
+  const spineStatusEl = fb.querySelector('#bf-spine-status');
+  if (b.id) {
+    getShelfAssetUrl(`spine_${b.id}`).then((url) => {
+      if (url && spineClearBtn && spineStatusEl) {
+        spineClearBtn.classList.remove('hidden');
+        spineStatusEl.textContent = '✅ Для этой книги загружено своё изображение корешка.';
+      }
+    }).catch(() => {});
+  }
+  fb.querySelector('#bf-spine-btn')?.addEventListener('click', () => spineFileInp?.click());
+  spineFileInp?.addEventListener('change', () => {
+    const f = spineFileInp.files?.[0];
+    if (!f) return;
+    fb._pendingSpineBlob = f;
+    fb._removeSpine = false;
+    spineClearBtn?.classList.remove('hidden');
+    if (spineStatusEl) spineStatusEl.textContent = `📎 Выбран файл корешка: ${f.name} (сохранится с книгой)`;
+  });
+  spineClearBtn?.addEventListener('click', () => {
+    fb._pendingSpineBlob = null;
+    fb._removeSpine = true;
+    if (spineFileInp) spineFileInp.value = '';
+    spineClearBtn.classList.add('hidden');
+    if (spineStatusEl) spineStatusEl.textContent = 'Корешок будет окрашен автоматически по обложке.';
+  });
 
   // 🆕 v3.8.5: живой предпросмотр метки полки
   const shelfColor = fb.querySelector('#bf-shelf-color');
@@ -2432,6 +2542,24 @@ async function saveBookForm(selectedTags, selectedFormats) {
     console.error('[DB] saveBookForm error:', err);
     showToast('❌ Не удалось сохранить книгу: ошибка базы данных', 'error');
     return;
+  }
+
+  // Сохраняем режим отображения на полке и фото корешка (если менялись в форме)
+  try {
+    const shelfDisp = fb.querySelector('#bf-shelf-display')?.value === 'cover' ? 'cover' : 'spine';
+    const curShelves = ensureShelvesConfig(S.settings.shelves);
+    if ((curShelves.bookDisplay[bookData.id] || 'spine') !== shelfDisp) {
+      curShelves.bookDisplay[bookData.id] = shelfDisp;
+      S.settings.shelves = curShelves;
+      await saveAppSettings();
+    }
+    if (fb._pendingSpineBlob) {
+      await saveShelfAssetBlob(`spine_${bookData.id}`, fb._pendingSpineBlob);
+    } else if (fb._removeSpine) {
+      await removeShelfAsset(`spine_${bookData.id}`);
+    }
+  } catch (err) {
+    console.warn('[Shelves] Не удалось сохранить параметры корешка:', err);
   }
 
   // 🆕 P3-2: реальное наполнение очереди Background Sync + регистрация.
@@ -5380,6 +5508,7 @@ function renderSettingsTab() {
         </select>
       </div>
     </div>
+    ${renderShelvesSettingsMarkup(s)}
     <div class="settings-section">
       <h3>${icon('sparkles', 15)} Эффекты</h3>
       <div class="toggle-row"><span class="toggle-label">Конфетти</span><div class="toggle ${s.confetti ? 'active' : ''}" id="set-confetti" role="switch" tabindex="0"></div></div>
@@ -5397,7 +5526,7 @@ function renderSettingsTab() {
     </div>
     <div class="settings-section">
       <h3>${icon('gear', 15)} О приложении</h3>
-      <p class="hint">Book Tracker Pro v3.9.9 · Трекер книг для бук-блогера · Работает оффлайн</p>
+      <p class="hint">Book Tracker Pro v3.9.10 · Трекер книг для бук-блогера · Работает оффлайн</p>
     </div>
   `;
 
@@ -5907,6 +6036,14 @@ function renderSettingsTab() {
       const results = await searchBooks('Пушкин', { appId, secretKey: secret });
       status.textContent = results.length > 0 ? `✅ Найдено: «${results[0].title}»` : '⚠️ Нет результатов';
     } catch { status.textContent = '❌ Ошибка'; }
+  });
+
+  bindShelvesSettingsEvents(mc, S.books, S.collections, S.settings, {
+    onUpdateConfig: async (nextCfg) => {
+      S.settings.shelves = ensureShelvesConfig(nextCfg);
+      await saveAppSettings();
+      renderSettingsTab();
+    },
   });
 
   bind('#set-ocr-check', async () => {
