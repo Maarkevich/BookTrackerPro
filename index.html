@@ -33,14 +33,14 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
     <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&display=swap" rel="stylesheet"/>
 
-    <link rel="modulepreload" href="utils.js?v=3.9.12"/>
-    <link rel="modulepreload" href="icons.js?v=3.9.12"/>
-    <link rel="modulepreload" href="uikit.js?v=3.9.12"/>
-    <link rel="modulepreload" href="db.js?v=3.9.12"/>
-    <link rel="modulepreload" href="microlink.js?v=3.9.12"/>
-    <link rel="modulepreload" href="app.js?v=3.9.12"/>
-    <link rel="stylesheet" href="app.css?v=3.9.12"/>
-    <link rel="stylesheet" href="style.css?v=3.9.12"/>
+    <link rel="modulepreload" href="utils.js?v=3.9.13"/>
+    <link rel="modulepreload" href="icons.js?v=3.9.13"/>
+    <link rel="modulepreload" href="uikit.js?v=3.9.13"/>
+    <link rel="modulepreload" href="db.js?v=3.9.13"/>
+    <link rel="modulepreload" href="microlink.js?v=3.9.13"/>
+    <link rel="modulepreload" href="app.js?v=3.9.13"/>
+    <link rel="stylesheet" href="app.css?v=3.9.13"/>
+    <link rel="stylesheet" href="style.css?v=3.9.13"/>
 </head>
 <body>
     <a href="#main-content" class="skip-link">Перейти к содержимому</a>
@@ -102,17 +102,17 @@
             <button class="nav-item" data-tab="settings"><span class="nav-icon"></span> Настройки</button>
         </nav>
         <div class="drawer-section">
-            <button id="drawer-title-collections" class="drawer-section-title">📂 Подборки</button>
-            <div id="drawer-collections" class="drawer-sub"></div>
+            <button id="drawer-title-collections" class="drawer-section-title" aria-expanded="false">📂 Подборки</button>
+            <div id="drawer-collections" class="drawer-sub hidden"></div>
             <!-- 🆕 v3.8.5: кнопка «+ Новая подборка» убрана (создание — через FAB «+») -->
         </div>
         <div class="drawer-section">
-            <button id="drawer-title-series" class="drawer-section-title">📚 Серии</button>
-            <div id="drawer-series" class="drawer-sub"></div>
+            <button id="drawer-title-series" class="drawer-section-title" aria-expanded="false">📚 Серии</button>
+            <div id="drawer-series" class="drawer-sub hidden"></div>
         </div>
         <div class="drawer-section">
-            <button id="drawer-title-filters" class="drawer-section-title">🔍 Фильтры</button>
-            <div id="drawer-filters" class="drawer-sub"></div>
+            <button id="drawer-title-filters" class="drawer-section-title" aria-expanded="false">🔍 Фильтры</button>
+            <div id="drawer-filters" class="drawer-sub hidden"></div>
         </div>
         <div class="drawer-footer">
             <span id="drawer-version"></span>
@@ -221,6 +221,6 @@
         <button class="icon-btn" id="install-ios-dismiss" aria-label="Скрыть">✕</button>
     </div>
 
-    <script type="module" src="app.js?v=3.9.12"></script>
+    <script type="module" src="app.js?v=3.9.13"></script>
 </body>
 </html>

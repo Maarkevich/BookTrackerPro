@@ -74,7 +74,7 @@ import {
   attachSeriesAutocomplete, getSeriesTotal
 } from './series.js';
 import {
-  DEFAULT_SHELVES_CONFIG, ensureShelvesConfig, renderShelvesView,
+  DEFAULT_SHELVES_CONFIG, PAGE_EDGE_PRESETS, ensureShelvesConfig, renderShelvesView,
   renderShelvesSettingsMarkup, bindShelvesSettingsEvents,
   openShelvesSettingsModal, saveShelfAssetBlob, removeShelfAsset, getShelfAssetUrl,
   openSpineCaptureAndCropModal,
@@ -408,6 +408,22 @@ async function init() {
 // ═══════════════════════════════════════════════
 //  🆕 v3.8.5: АККОРДЕОН DRAWER (Подборки/Серии/Фильтры)
 // ═══════════════════════════════════════════════
+function collapseDrawerAccordions() {
+  const pairs = [
+    ['drawerTitleCollections', 'drawerCollections'],
+    ['drawerTitleSeries', 'drawerSeries'],
+    ['drawerTitleFilters', 'drawerFilters'],
+  ];
+  pairs.forEach(([t, l]) => {
+    const title = DOM[t];
+    const list = DOM[l];
+    if (!title || !list) return;
+    list.classList.add('hidden');
+    title.classList.remove('open');
+    title.setAttribute('aria-expanded', 'false');
+  });
+}
+
 function bindDrawerAccordion() {
   const pairs = [
     ['drawerTitleCollections', 'drawerCollections'],
@@ -424,6 +440,11 @@ function bindDrawerAccordion() {
     const clone = title.cloneNode(true);
     title.replaceWith(clone);
     DOM[t] = clone;
+
+    // По умолчанию списки подборок, серий и фильтров всегда скрыты
+    list.classList.add('hidden');
+    clone.classList.remove('open');
+    clone.setAttribute('aria-expanded', 'false');
 
     clone.addEventListener('click', () => {
       const nowOpen = list.classList.toggle('hidden') === false;
@@ -1005,6 +1026,7 @@ function renderTab(tab) {
   if (!DOM.searchBar.classList.contains('hidden')) closeGlobalSearch();
   renderActiveFilters();
   const mc = DOM.mainContent;
+  if (tab !== 'books') mc.classList.remove('is-shelves-mode');
 
   switch (tab) {
     case 'books': renderBooksTab(); break;
@@ -1240,6 +1262,7 @@ function renderBooksTab() {
 
   const homeMode = S.settings.homeViewMode === 'shelves' ? 'shelves' : 'list';
   const shelfCfg = ensureShelvesConfig(S.settings.shelves);
+  mc.classList.toggle('is-shelves-mode', homeMode === 'shelves');
 
   mc.innerHTML = `
     <div class="home-mode-bar no-scrollbar">
@@ -1307,6 +1330,10 @@ function renderBooksTab() {
     renderShelvesView(listHost, books, S.collections, S.settings, {
       onOpenBook: (id) => openBookDetail(id),
       onUpdateConfig: updateShelvesConfig,
+      onSaveConfigSilent: async (nextCfg) => {
+        S.settings.shelves = ensureShelvesConfig(nextCfg);
+        await saveAppSettings();
+      },
       onRerender: () => renderBooksTab(),
     });
   } else {
@@ -1943,6 +1970,19 @@ function openBookForm(book = null) {
         </div>
         <div id="bf-spine-status" class="form-hint">Если фото не загружено, корешок автоматически окрашивается в цвета обложки.</div>
       </div>
+      <div class="form-group">
+        <label>Цвет среза страниц (3D-объём книги)</label>
+        <div class="plaque-color-presets">
+          ${(() => {
+            const curEdge = ensureShelvesConfig(S.settings.shelves).bookEdgeColors?.[b.id] || '#ebe1cf';
+            return PAGE_EDGE_PRESETS.map((p) => `
+              <button type="button" class="plaque-color-dot ${p.color.toLowerCase() === curEdge.toLowerCase() ? 'active' : ''}"
+                      data-bf-edge-preset="${p.color}" title="${escAttr(p.label)}" style="background:${p.color}"></button>
+            `).join('') + `<input type="color" id="bf-edge-color" value="${escAttr(curEdge)}" title="Свой цвет среза" style="width:34px;height:30px;padding:1px;border-radius:6px;cursor:pointer"/>`;
+          })()}
+        </div>
+        <div class="form-hint mt-4">Подарочный или цветной обрез отображается на страницах 3D-книги под обложкой и корешком.</div>
+      </div>
     </div>
 
     <!-- 🆕 v3.8.5: Метка полки -->
@@ -2201,6 +2241,16 @@ function openBookForm(book = null) {
     fb._removeSpine = true;
     spineClearBtn.classList.add('hidden');
     if (spineStatusEl) spineStatusEl.textContent = 'Корешок будет окрашен автоматически по обложке.';
+  });
+  const bfEdgeInp = fb.querySelector('#bf-edge-color');
+  fb.querySelectorAll('[data-bf-edge-preset]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      if (bfEdgeInp) bfEdgeInp.value = btn.dataset.bfEdgePreset;
+      fb.querySelectorAll('[data-bf-edge-preset]').forEach((el) => el.classList.toggle('active', el === btn));
+    });
+  });
+  bfEdgeInp?.addEventListener('input', () => {
+    fb.querySelectorAll('[data-bf-edge-preset]').forEach((el) => el.classList.remove('active'));
   });
 
   // 🆕 v3.8.5: живой предпросмотр метки полки
@@ -2554,18 +2604,29 @@ async function saveBookForm(selectedTags, selectedFormats) {
     return;
   }
 
-  // Сохраняем режим отображения на полке и фото корешка (если менялись в форме)
+  // Сохраняем режим отображения на полке, цвет среза и фото корешка (если менялись в форме)
   try {
-    const shelfDisp = fb.querySelector('#bf-shelf-display')?.value === 'cover' ? 'cover' : 'spine';
+    const shelfDisp = f.querySelector('#bf-shelf-display')?.value === 'cover' ? 'cover' : 'spine';
+    const edgeCol = (f.querySelector('#bf-edge-color')?.value || '').trim().toLowerCase();
     const curShelves = ensureShelvesConfig(S.settings.shelves);
+    let shelvesDirty = false;
     if ((curShelves.bookDisplay[bookData.id] || 'spine') !== shelfDisp) {
       curShelves.bookDisplay[bookData.id] = shelfDisp;
+      shelvesDirty = true;
+    }
+    const prevEdge = (curShelves.bookEdgeColors[bookData.id] || '#ebe1cf').toLowerCase();
+    if (edgeCol && edgeCol !== prevEdge) {
+      if (edgeCol === '#ebe1cf') delete curShelves.bookEdgeColors[bookData.id];
+      else curShelves.bookEdgeColors[bookData.id] = edgeCol;
+      shelvesDirty = true;
+    }
+    if (shelvesDirty) {
       S.settings.shelves = curShelves;
       await saveAppSettings();
     }
-    if (fb._pendingSpineBlob) {
-      await saveShelfAssetBlob(`spine_${bookData.id}`, fb._pendingSpineBlob);
-    } else if (fb._removeSpine) {
+    if (f._pendingSpineBlob) {
+      await saveShelfAssetBlob(`spine_${bookData.id}`, f._pendingSpineBlob);
+    } else if (f._removeSpine) {
       await removeShelfAsset(`spine_${bookData.id}`);
     }
   } catch (err) {
@@ -5663,7 +5724,7 @@ function renderSettingsTab() {
     </div>
     <div class="settings-section">
       <h3>${icon('gear', 15)} О приложении</h3>
-      <p class="hint">Book Tracker Pro v3.9.12 · Трекер книг для бук-блогера · Работает оффлайн</p>
+      <p class="hint">Book Tracker Pro v3.9.13 · Трекер книг для бук-блогера · Работает оффлайн</p>
     </div>
   `;
 
@@ -6337,6 +6398,7 @@ export const PLATFORM_LABELS = {
 function toggleDrawer(open) {
   DOM.drawer.classList.toggle('open', open);
   DOM.backdrop.classList.toggle('active', open);
+  if (!open) collapseDrawerAccordions();
 }
 function openOverlay(el) {
   el.classList.remove('hidden');

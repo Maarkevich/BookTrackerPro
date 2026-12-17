@@ -1,14 +1,15 @@
 // 📦 BookTrackerPro — shelves.js
-// 🔖 v3.9.12 | 2026-12-17
+// 🔖 v3.9.13 | 2026-12-17
 // 📝 Режим «Полки» для главного экрана:
-//    — Выразительный 3D-разворот книги на 90° (0.86s с реальной перспективой) + отложенное и плавное появление интерфейса (660ms + 0.52s)
-//    — Настройка высоты и толщины книг на полке (глобально и индивидуально), бесшовные фото-корешки в реальных пропорциях снимка без старых полей
-//    — Многострочный перенос длинных названий на корешках (2–3 сбалансированные строки без обрезки в одну строку с «...»)
-//    — Восстановленное тактильное ведение пальцем по корешкам (touch-action: pan-y) + умная автопрокрутка у края ТОЛЬКО если книг больше ширины экрана
-//    — Статичный задний фон (sticky 100dvh без растяжения на длинный список полок) + обрезка 9:16 (портрет) и 16:9 (альбом для планшетов/ПК)
-//    — Настройка своей текстуры досок полок (цельная на всю полку без склеек, cover или повтор + толщина полки)
-//    — Редактирование размера, полки и расположения любого декора (обычного и загруженного) по клику на полке и из настроек
-//    — Конструктор собственных гирлянд: загрузка одного фонарика с клонированием и распределением по полке либо загрузка цельной ленты гирлянды
+//    — Полки и статичный задний фон от края до края экрана (full-bleed без рамки отдельного окна)
+//    — Полный запас высоты над корешками (68px): увеличенная книга при проведении пальцем не обрезается по границе
+//    — Книги стоят плотно друг к другу (1px), уменьшены боковые поля у названий на корешке (2-строчные книги не раздуваются)
+//    — Адаптивное имя автора на корешке (2 слова → 2 строки с автоподбором шрифта без обрезки; 3+ слов / несколько авторов → 3–4 строки)
+//    — Свободная расстановка книг в любом месте неполной полки (интерактивный режим «↔ Расставить» + выравнивание полки)
+//    — Увеличен максимальный размер декора до 280 px
+//    — Анатомическая 3D-книга: 100% идентичный корешок в начале полёта, увеличенная фаза показа корешка, скруглённый переплётный шарнир,
+//      объёмный блок страниц под корешком и обложкой с выбором цвета среза (подарочный/цветной обрез)
+//    — Обратная анимация закрытия (интерфейс исчезает → книга улетает обратно на полку корешком вперёд; для книг обложкой вперёд — вылет и возврат без поворота)
 // ─────────────────────────────────────────────
 import { loadCovers, saveCover, deleteCover, BOOK_STATUSES } from './db.js';
 import { getSeriesList } from './series.js';
@@ -49,6 +50,18 @@ export const PLAQUE_COLOR_PRESETS = [
   { id: 'ivory',    color: '#efe5d1', label: 'Слоновая кость' },
 ];
 
+export const PAGE_EDGE_PRESETS = [
+  { id: 'cream',    color: '#ebe1cf', label: 'Кремовая бумага' },
+  { id: 'white',    color: '#f7f6f2', label: 'Белая бумага' },
+  { id: 'gold',     color: '#d9ad4b', label: 'Золотой обрез' },
+  { id: 'black',    color: '#232326', label: 'Чёрный срез' },
+  { id: 'crimson',  color: '#a3242b', label: 'Алый срез' },
+  { id: 'burgundy', color: '#5c1926', label: 'Бордовый срез' },
+  { id: 'emerald',  color: '#1f5c45', label: 'Изумрудный срез' },
+  { id: 'navy',     color: '#234270', label: 'Синий срез' },
+  { id: 'lilac',    color: '#8e6bb8', label: 'Лавандовый срез' },
+];
+
 export const SHELF_GARLANDS = [
   { id: 'none',   label: 'Без гирлянды' },
   { id: 'warm',   label: 'Тёплые огоньки' },
@@ -58,36 +71,44 @@ export const SHELF_GARLANDS = [
 ];
 
 export const SHELF_DECORS = [
-  { id: 'candle', label: 'Свеча в стакане', defaultSize: 56 },
-  { id: 'bonsai', label: 'Бонсай', defaultSize: 82 },
-  { id: 'orb',    label: 'Хрустальный шар', defaultSize: 70 },
-  { id: 'jar',    label: 'Банка со светлячками', defaultSize: 68 },
-  { id: 'vase',   label: 'Ваза с сухоцветами', defaultSize: 86 },
-  { id: 'stack',  label: 'Стопка мини-книг', defaultSize: 54 },
-  { id: 'tassel', label: 'Золотая кисточка', defaultSize: 48 },
+  { id: 'candle', label: 'Свеча в стакане', defaultSize: 64 },
+  { id: 'bonsai', label: 'Бонсай', defaultSize: 96 },
+  { id: 'orb',    label: 'Хрустальный шар', defaultSize: 78 },
+  { id: 'jar',    label: 'Банка со светлячками', defaultSize: 76 },
+  { id: 'vase',   label: 'Ваза с сухоцветами', defaultSize: 108 },
+  { id: 'stack',  label: 'Стопка мини-книг', defaultSize: 60 },
+  { id: 'tassel', label: 'Золотая кисточка', defaultSize: 54 },
 ];
 
-export const FLIP_UI_REVEAL_DELAY_MS = 660;
+export const MAX_DECOR_SIZE = 280;
+export const FLIP_UI_REVEAL_DELAY_MS = 860;
+export const FLIP_CLOSE_DURATION_MS = 840;
+
+let _arrangeMode = false;
+export function isShelfArrangeMode() { return _arrangeMode; }
+export function setShelfArrangeMode(val) { _arrangeMode = Boolean(val); }
 
 export const DEFAULT_SHELVES_CONFIG = Object.freeze({
   grouping: 'series',            // 'series' | 'collections' | 'manual'
   background: 'wood-dark',       // SHELF_BACKGROUNDS id
   plankStyle: 'oak-dark',        // SHELF_PLANKS id
-  plankTextureMode: 'stretch',   // 'stretch' (цельная на всю полку) | 'cover' | 'repeat'
+  plankTextureMode: 'stretch',   // 'stretch' | 'cover' | 'repeat'
   plankHeight: 22,               // 18..38 px
-  bookScale: 100,                // 70..145 % — высота/масштаб книг на полке
-  spineWidthScale: 100,          // 55..165 % — множитель толщины корешков
+  bookScale: 100,                // 70..145 %
+  spineWidthScale: 100,          // 55..165 %
   bookSizeOverrides: {},         // { [bookId]: { heightPct?: number, widthPx?: number } }
+  bookEdgeColors: {},            // { [bookId]: '#hex' } — цвет среза страниц книги
+  bookOffsets: {},               // { [bookId]: number } — свободный сдвиг книги на полке (px)
   garland: 'warm',               // SHELF_GARLANDS id или 'custom:<id>'
-  customGarlands: [],            // пользовательские гирлянды (лента или клонированный фонарик)
+  customGarlands: [],
   defaultPlaqueColor: '#b89149',
-  defaultPlaqueTextColor: '',    // '' = auto contrast
+  defaultPlaqueTextColor: '',
   bookDisplay: {},               // { [bookId]: 'spine' | 'cover' }
   bookShelfMap: {},              // { [bookId]: targetShelfId }
-  shelfOverrides: {},            // { [shelfId]: { title?, plaqueColor?, plaqueTextColor?, bookOrder?: string[] } }
-  extraShelves: [],              // [{ id, title }]
-  manualShelves: [],             // [{ id, title, bookIds: [] }]
-  decors: [],                    // [{ id, type, label, customAssetId, shelfId, shelfIndex, position, afterIndex, size }]
+  shelfOverrides: {},            // { [shelfId]: { title?, plaqueColor?, plaqueTextColor?, align?, bookOrder?: string[] } }
+  extraShelves: [],
+  manualShelves: [],
+  decors: [],                    // [{ id, type, label, customAssetId, shelfId, shelfIndex, position, afterIndex, size (32..280) }]
 });
 
 function sanitizeHexColor(val, fallback = '') {
@@ -160,6 +181,22 @@ export function ensureShelvesConfig(raw) {
     }
   }
 
+  const bookEdgeColors = {};
+  if (src.bookEdgeColors && typeof src.bookEdgeColors === 'object' && !Array.isArray(src.bookEdgeColors)) {
+    for (const [bid, col] of Object.entries(src.bookEdgeColors)) {
+      const hex = sanitizeHexColor(col, '');
+      if (hex) bookEdgeColors[bid] = hex;
+    }
+  }
+
+  const bookOffsets = {};
+  if (src.bookOffsets && typeof src.bookOffsets === 'object' && !Array.isArray(src.bookOffsets)) {
+    for (const [bid, off] of Object.entries(src.bookOffsets)) {
+      const px = Math.round(clampNum(off, 0, 800, 0));
+      if (px > 0) bookOffsets[bid] = px;
+    }
+  }
+
   const customGarlands = Array.isArray(src.customGarlands)
     ? src.customGarlands.map(normalizeCustomGarland).filter(Boolean)
     : [];
@@ -176,6 +213,7 @@ export function ensureShelvesConfig(raw) {
     ? { ...src.bookDisplay } : {};
   const bookShelfMap = (src.bookShelfMap && typeof src.bookShelfMap === 'object' && !Array.isArray(src.bookShelfMap))
     ? { ...src.bookShelfMap } : {};
+
   const shelfOverrides = {};
   if (src.shelfOverrides && typeof src.shelfOverrides === 'object' && !Array.isArray(src.shelfOverrides)) {
     for (const [k, v] of Object.entries(src.shelfOverrides)) {
@@ -184,10 +222,12 @@ export function ensureShelvesConfig(raw) {
         title: typeof v.title === 'string' ? v.title : '',
         plaqueColor: sanitizeHexColor(v.plaqueColor, ''),
         plaqueTextColor: sanitizeHexColor(v.plaqueTextColor, ''),
+        align: ['left', 'center', 'right', 'space-around'].includes(v.align) ? v.align : 'left',
         bookOrder: Array.isArray(v.bookOrder) ? v.bookOrder.filter((id) => typeof id === 'string') : [],
       };
     }
   }
+
   const extraShelves = Array.isArray(src.extraShelves)
     ? src.extraShelves.filter((s) => s && typeof s.id === 'string').map((s) => ({
       id: s.id,
@@ -215,14 +255,14 @@ export function ensureShelvesConfig(raw) {
         shelfIndex: Math.max(0, parseInt(d.shelfIndex, 10) || 0),
         position,
         afterIndex: isAfter ? parseInt(rawPos.split(':')[1], 10) : Math.max(0, parseInt(d.afterIndex, 10) || 0),
-        size: Math.max(32, Math.min(150, Number(d.size) || 64)),
+        size: Math.max(32, Math.min(MAX_DECOR_SIZE, Number(d.size) || 64)),
       };
     })
     : [];
 
   return {
     grouping, background, plankStyle, plankTextureMode, plankHeight,
-    bookScale, spineWidthScale, bookSizeOverrides,
+    bookScale, spineWidthScale, bookSizeOverrides, bookEdgeColors, bookOffsets,
     garland, customGarlands,
     defaultPlaqueColor, defaultPlaqueTextColor,
     bookDisplay, bookShelfMap, shelfOverrides, extraShelves,
@@ -234,7 +274,7 @@ export function ensureShelvesConfig(raw) {
 //  2. КЕШ АССЕТОВ И ПРОПОРЦИЙ КОРЕШКОВ В INDEXEDDB
 // ═══════════════════════════════════════════════
 const _assetUrls = new Map();
-const _spineAspectCache = new Map(); // assetKey -> width / height ratio
+const _spineAspectCache = new Map();
 
 export function setCachedSpineAspect(assetKey, ratio) {
   if (assetKey && Number.isFinite(ratio) && ratio > 0.04 && ratio < 2.5) {
@@ -321,7 +361,7 @@ export async function removeShelfAsset(assetKey) {
 }
 
 // ═══════════════════════════════════════════════
-//  3. ПАЛИТРА КОРЕШКА, МНОГОСТРОЧНЫЕ НАЗВАНИЯ И РАЗМЕРЫ КНИГ
+//  3. ПАЛИТРА КОРЕШКА, АДАПТИВНЫЙ АВТОР, НАЗВАНИЯ И РАЗМЕРЫ КНИГ
 // ═══════════════════════════════════════════════
 const FALLBACK_SPINE_PALETTES = [
   { bg: '#6e2323', bgDark: '#471414', fg: '#f6e3ba' },
@@ -405,14 +445,78 @@ export function extractCoverPalette(coverUrl) {
   });
 }
 
+// Сохранено для обратной совместимости
 export function formatAuthorTwoLines(author) {
   const clean = String(author || '').trim();
   if (!clean) return ['', ''];
   const firstAuthor = clean.split(/[,;]/)[0].trim();
   const words = firstAuthor.split(/\s+/).filter(Boolean);
-  if (words.length === 1) return [words[0].slice(0, 12), ''];
-  if (words.length === 2) return [words[0].slice(0, 12), words[1].slice(0, 12)];
-  return [words.slice(0, -1).join(' ').slice(0, 12), words[words.length - 1].slice(0, 12)];
+  if (words.length === 1) return [words[0].slice(0, 14), ''];
+  if (words.length === 2) return [words[0].slice(0, 14), words[1].slice(0, 14)];
+  return [words.slice(0, -1).join(' ').slice(0, 14), words[words.length - 1].slice(0, 14)];
+}
+
+/**
+ * Адаптивная многострочная вёрстка имени автора(ов) для верхней части корешка:
+ *   — 1 слово → 1 строка с автоподбором размера шрифта под ширину корешка;
+ *   — 2 слова → ровно 2 строки с автоподбором шрифта, чтобы имя и фамилия входили ПОЛНОСТЬЮ без «...»;
+ *   — 3+ слов или несколько авторов («Андрей и Мария Круз», «Эрих Мария Ремарк», «Аркадий и Борис Стругацкие»)
+ *     → 3–4 компактные строки (короткие союзы «и», «&», «де», «фон» склеиваются со следующим словом)
+ *     с автоподбором шрифта под реальную ширину корешка.
+ */
+export function layoutSpineAuthor(rawAuthor, spineWidthPx = 34) {
+  const clean = String(rawAuthor || '')
+    .replace(/[,;/]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!clean) return { lines: [], fontSizePx: 8 };
+
+  const rawWords = clean.split(' ').filter(Boolean);
+  if (rawWords.length === 1) {
+    const availW = Math.max(18, spineWidthPx - 2);
+    const fs = Math.min(9.2, Math.max(5.0, availW / Math.max(1, rawWords[0].length * 0.59)));
+    return { lines: [rawWords[0]], fontSizePx: Math.round(fs * 10) / 10 };
+  }
+
+  if (rawWords.length === 2) {
+    const maxLen = Math.max(rawWords[0].length, rawWords[1].length);
+    const availW = Math.max(18, spineWidthPx - 2);
+    const fs = Math.min(8.8, Math.max(5.0, availW / Math.max(1, maxLen * 0.59)));
+    return { lines: [rawWords[0], rawWords[1]], fontSizePx: Math.round(fs * 10) / 10 };
+  }
+
+  // Для 3 и более слов / нескольких авторов: приклеиваем короткие предлоги/союзы (≤ 2 букв) к соседнему слову
+  const merged = [];
+  for (let i = 0; i < rawWords.length; i++) {
+    const w = rawWords[i];
+    if (w.length <= 2 && i + 1 < rawWords.length && (w.length + 1 + rawWords[i + 1].length) <= 11) {
+      merged.push(`${w} ${rawWords[i + 1]}`);
+      i++;
+    } else {
+      merged.push(w);
+    }
+  }
+
+  let lines = merged;
+  if (lines.length > 4) {
+    lines = splitTokensIntoBalancedLines(lines, 3);
+    if (lines.some((l) => l.length > 13) && merged.length >= 4) {
+      // Раскладываем на 4 компактные строки
+      const q = Math.ceil(merged.length / 4);
+      lines = [
+        merged.slice(0, q).join(' '),
+        merged.slice(q, q * 2).join(' '),
+        merged.slice(q * 2, q * 3).join(' '),
+        merged.slice(q * 3).join(' '),
+      ].filter(Boolean);
+    }
+  }
+
+  const maxLen = Math.max(...lines.map((l) => l.length), 1);
+  const availW = Math.max(18, spineWidthPx - 2);
+  const maxCap = lines.length >= 4 ? 7.2 : lines.length === 3 ? 7.9 : 8.6;
+  const fs = Math.min(maxCap, Math.max(4.8, availW / Math.max(1, maxLen * 0.58)));
+  return { lines, fontSizePx: Math.round(fs * 10) / 10 };
 }
 
 function splitTokensIntoBalancedLines(tokens, lineCount) {
@@ -433,7 +537,6 @@ function splitTokensIntoBalancedLines(tokens, lineCount) {
     }
     return [tokens.slice(0, bestIdx).join(' '), tokens.slice(bestIdx).join(' ')];
   }
-  // 3 сбалансированные строки для очень длинных названий
   const fullLen = tokens.join(' ').length;
   const third = fullLen / 3;
   let bestI = 1;
@@ -459,14 +562,6 @@ function splitTokensIntoBalancedLines(tokens, lineCount) {
   ];
 }
 
-/**
- * Адаптивная многострочная раскладка названия книги для корешка:
- *   — короткое (≤ 10 симв.) → крупный шрифт в 1 строку ('is-short');
- *   — среднее (11..15 симв.) → средний шрифт в 1 строку ('is-medium');
- *   — длинное (16..34 симв.) → уменьшенный шрифт в 2 сбалансированные строки ('is-long');
- *   — очень длинное (> 34 симв.) → компактный шрифт в 2–3 сбалансированные строки ('is-xlong').
- * Больше не допускает обрезки 16–21-символьных названий («Луна 84. Перерождение») в одну строку с «...»!
- */
 export function layoutSpineTitle(rawTitle) {
   const title = String(rawTitle || 'Без названия').trim().replace(/\s+/g, ' ') || 'Без названия';
   const len = title.length;
@@ -476,21 +571,17 @@ export function layoutSpineTitle(rawTitle) {
   if (len <= 15) {
     return { sizeClass: 'is-medium', lines: [title] };
   }
-
-  // Если одно сверхдлинное слово без пробелов — делим аккуратно пополам
   const words = title.split(' ').filter(Boolean);
   if (words.length <= 1) {
     const mid = Math.ceil(title.length / 2);
     return { sizeClass: 'is-long', lines: [title.slice(0, mid), title.slice(mid)] };
   }
-
   if (len <= 36 || words.length === 2) {
     return {
       sizeClass: len > 28 ? 'is-xlong' : 'is-long',
       lines: splitTokensIntoBalancedLines(words, 2),
     };
   }
-
   return {
     sizeClass: 'is-xlong',
     lines: splitTokensIntoBalancedLines(words, 3),
@@ -498,10 +589,9 @@ export function layoutSpineTitle(rawTitle) {
 }
 
 /**
- * Вычисляет реальные размеры книги на полке с учётом:
- *   1) глобальных настроек высоты (bookScale) и толщины корешка (spineWidthScale),
- *   2) индивидуальных переопределений книги (bookSizeOverrides[bookId]),
- *   3) реальных пропорций загруженного фото корешка (customSpineAspect), если фото загружено!
+ * Компактные, реалистичные размеры корешков без раздувания 2-строчных книг:
+ * минимальные боковые поля у текста позволяют 2-строчному названию аккуратно помещаться
+ * на естественной ширине корешка (25–34 px).
  */
 export function computeShelfBookDimensions(book, cfg, { lineCount = 1, hasCustomSpine = false, customSpineAspect = 0 } = {}) {
   const ov = cfg?.bookSizeOverrides?.[book?.id] || {};
@@ -517,23 +607,46 @@ export function computeShelfBookDimensions(book, cfg, { lineCount = 1, hasCustom
   }
 
   if (hasCustomSpine) {
-    // Корешок с загруженным фото принимает точные пропорции самого снимка корешка (без лишних полей!)
     const ratio = (Number.isFinite(customSpineAspect) && customSpineAspect > 0.04)
       ? customSpineAspect
-      : 0.21;
+      : 0.20;
     const widthScale = clampNum(cfg?.spineWidthScale, 55, 165, 100) / 100;
     const width = Math.max(14, Math.min(116, Math.round(height * ratio * widthScale)));
     return { width, height };
   }
 
   const pages = Number(book?.pageCount) || 0;
-  let baseWidth = pages > 0 ? Math.max(28, Math.min(58, Math.round(25 + pages / 24))) : 38;
-  if (lineCount === 2) baseWidth = Math.max(42, baseWidth + 5);
-  if (lineCount >= 3) baseWidth = Math.max(48, baseWidth + 10);
+  let baseWidth = pages > 0 ? Math.max(24, Math.min(50, Math.round(21 + pages / 26))) : 31;
+  if (lineCount === 2) baseWidth = Math.max(26, baseWidth);
+  if (lineCount >= 3) baseWidth = Math.max(31, baseWidth + 3);
 
   const widthScale = clampNum(cfg?.spineWidthScale, 55, 165, 100) / 100;
-  const width = Math.max(18, Math.min(96, Math.round(baseWidth * widthScale)));
+  const width = Math.max(16, Math.min(96, Math.round(baseWidth * widthScale)));
   return { width, height };
+}
+
+/**
+ * Единая внутренняя разметка корешка — используется И на самой полке, И на 3D-грани летящей книги,
+ * чтобы корешок в начале и в конце анимации был 100% идентичен корешку на полке!
+ */
+export function renderSpineInnerHtml(book, { spineUrl = '', spineWidth = 32, includeBookmark = true } = {}) {
+  const isReading = includeBookmark && book?.status === 'reading';
+  if (spineUrl) {
+    return `
+      <img class="shelf-spine-img" src="${escAttr(spineUrl)}" alt="${escAttr(book?.title || '')}" loading="lazy"/>
+      ${isReading ? '<span class="shelf-bookmark-ribbon" aria-hidden="true"></span>' : ''}
+    `;
+  }
+  const titleLayout = layoutSpineTitle(book?.title);
+  const authorLayout = layoutSpineAuthor(book?.author, spineWidth);
+  return `
+    ${isReading ? '<span class="shelf-bookmark-ribbon" aria-hidden="true"></span>' : ''}
+    <div class="shelf-spine-author" style="font-size:${authorLayout.fontSizePx}px">
+      ${authorLayout.lines.map((ln) => `<span>${esc(ln)}</span>`).join('')}
+    </div>
+    <div class="shelf-spine-title ${titleLayout.sizeClass}">${titleLayout.lines.map((ln) => `<span class="shelf-spine-title-line">${esc(ln)}</span>`).join('')}</div>
+    <div class="shelf-spine-num">${book?.seriesNumber ? esc(String(book.seriesNumber)) : ''}</div>
+  `;
 }
 
 // ═══════════════════════════════════════════════
@@ -649,11 +762,13 @@ export function buildShelvesData(books, collections, rawConfig) {
     }
     const plaqueColor = ov.plaqueColor || cfg.defaultPlaqueColor || '#b89149';
     const plaqueTextColor = ov.plaqueTextColor || cfg.defaultPlaqueTextColor || contrastColorForHex(plaqueColor);
+    const align = ['left', 'center', 'right', 'space-around'].includes(ov.align) ? ov.align : 'left';
     return {
       ...s,
       title: (ov.title && ov.title.trim()) ? ov.title.trim() : s.defaultTitle,
       plaqueColor,
       plaqueTextColor,
+      align,
       books: orderedBooks,
     };
   });
@@ -749,7 +864,6 @@ export function renderCustomGarlandHtml(cg, assets, shelfId = '') {
   const assetUrl = cg.assetId ? (assets?.get(cg.assetId) || '') : '';
   const topPx = Number.isFinite(cg.offsetY) ? cg.offsetY : 16;
 
-  // Режим «Готовая лента гирлянды»
   if (cg.mode === 'strip') {
     if (!assetUrl) return '';
     const bgStyle = cg.repeatMode === 'repeat'
@@ -761,7 +875,6 @@ export function renderCustomGarlandHtml(cg, assets, shelfId = '') {
     `;
   }
 
-  // Режим «Один фонарик → Клонирование и распределение по полке»
   const count = Math.max(3, Math.min(28, Number(cg.count) || 12));
   const sag = Math.max(0, Math.min(28, Number(cg.sag) ?? 10));
   const size = Math.max(10, Math.min(76, Number(cg.size) || 22));
@@ -775,8 +888,7 @@ export function renderCustomGarlandHtml(cg, assets, shelfId = '') {
   const clones = [];
   for (let i = 0; i < count; i++) {
     const t = count === 1 ? 0.5 : i / (count - 1);
-    const xPct = 3.5 + t * 93;
-    // Плавные фестоны (гирлянда из 3 дуг либо ровная линия при sag === 0)
+    const xPct = 2.5 + t * 95;
     const archPhase = (t * 3) % 1;
     const yPx = 4 + Math.sin(archPhase * Math.PI) * sag;
     points.push({ x: xPct * 10, y: yPx });
@@ -826,10 +938,10 @@ export function renderGarlandHtml(garlandId, cfg = null, assets = null, shelfId 
     const cg = cfg.customGarlands.find((g) => g.id === targetId);
     return renderCustomGarlandHtml(cg, assets, shelfId);
   }
-  const bulbCount = 16;
+  const bulbCount = 18;
   const bulbs = [];
   for (let i = 0; i < bulbCount; i++) {
-    const x = 3 + (i / (bulbCount - 1)) * 94;
+    const x = 1.5 + (i / (bulbCount - 1)) * 97;
     const wave = Math.sin((i % 4) * (Math.PI / 3)) * 12;
     const y = 8 + wave;
     if (garlandId === 'edison') {
@@ -853,7 +965,7 @@ export function renderGarlandHtml(garlandId, cfg = null, assets = null, shelfId 
 }
 
 // ═══════════════════════════════════════════════
-//  6. РЕНДЕР ПОЛОК НА ГЛАВНОМ ЭКРАНЕ
+//  6. РЕНДЕР ПОЛОК ОТ КРАЯ ДО КРАЯ ЭКРАНА
 // ═══════════════════════════════════════════════
 function pickResponsiveShelfBackgroundUrl(assets) {
   const portraitUrl = assets.get('shelf_bg') || '';
@@ -906,8 +1018,9 @@ export async function renderShelvesView(container, books, collections, settings,
       hasCustomSpine: Boolean(spineUrl),
       customSpineAspect: cachedAspect,
     });
-    const [authorLine1, authorLine2] = formatAuthorTwoLines(book.author);
     const isReading = book.status === 'reading';
+    const offsetPx = cfg.bookOffsets?.[book.id] || 0;
+    const offsetStyle = offsetPx > 0 ? `margin-left:${offsetPx}px;` : '';
 
     if (mode === 'cover') {
       const coverSrc = safeUrl(book.coverUrl || book.cover || '');
@@ -915,7 +1028,8 @@ export async function renderShelvesView(container, books, collections, settings,
       const faceW = Math.round(faceH * 0.67);
       return `
         <div class="shelf-book shelf-book-face" data-book-id="${escAttr(book.id)}" data-idx="${idx}"
-             style="--book-w:${faceW}px;--book-h:${faceH}px" role="button" tabindex="0"
+             data-book-offset="${offsetPx}"
+             style="${offsetStyle}--book-w:${faceW}px;--book-h:${faceH}px" role="button" tabindex="0"
              aria-label="${escAttr(book.title)}">
           ${coverSrc
             ? `<img class="shelf-face-img" src="${esc(coverSrc)}" alt="${escAttr(book.title)}" loading="lazy" referrerpolicy="no-referrer" data-cover-fallback data-cover-title="${escAttr(book.title)}" data-cover-placeholder-class="shelf-face-img shelf-face-placeholder"/>`
@@ -929,11 +1043,10 @@ export async function renderShelvesView(container, books, collections, settings,
       const hasManualWidth = Boolean(cfg.bookSizeOverrides?.[book.id]?.widthPx);
       return `
         <div class="shelf-book shelf-book-spine has-custom-spine" data-book-id="${escAttr(book.id)}" data-idx="${idx}"
-             data-spine-key="${escAttr(spineKey)}" data-auto-spine-w="${hasManualWidth ? '0' : '1'}"
-             style="--book-w:${width}px;--book-h:${height}px" role="button" tabindex="0"
+             data-book-offset="${offsetPx}" data-spine-key="${escAttr(spineKey)}" data-auto-spine-w="${hasManualWidth ? '0' : '1'}"
+             style="${offsetStyle}--book-w:${width}px;--book-h:${height}px" role="button" tabindex="0"
              aria-label="${escAttr(book.title)}">
-          <img class="shelf-spine-img" src="${escAttr(spineUrl)}" alt="${escAttr(book.title)}" loading="lazy"/>
-          ${isReading ? '<span class="shelf-bookmark-ribbon" aria-hidden="true"></span>' : ''}
+          ${renderSpineInnerHtml(book, { spineUrl, spineWidth: width })}
         </div>
       `;
     }
@@ -941,16 +1054,10 @@ export async function renderShelvesView(container, books, collections, settings,
     const coverSrc = safeUrl(book.coverUrl || book.cover || '');
     return `
       <div class="shelf-book shelf-book-spine" data-book-id="${escAttr(book.id)}" data-idx="${idx}"
-           data-cover-palette="${escAttr(coverSrc)}"
-           style="--book-w:${width}px;--book-h:${height}px;--spine-bg:${palette.bg};--spine-bg-dark:${palette.bgDark};--spine-fg:${palette.fg}"
+           data-book-offset="${offsetPx}" data-cover-palette="${escAttr(coverSrc)}"
+           style="${offsetStyle}--book-w:${width}px;--book-h:${height}px;--spine-bg:${palette.bg};--spine-bg-dark:${palette.bgDark};--spine-fg:${palette.fg}"
            role="button" tabindex="0" aria-label="${escAttr(book.title)}">
-        ${isReading ? '<span class="shelf-bookmark-ribbon" aria-hidden="true"></span>' : ''}
-        <div class="shelf-spine-author">
-          ${authorLine1 ? `<span>${esc(authorLine1)}</span>` : ''}
-          ${authorLine2 ? `<span>${esc(authorLine2)}</span>` : ''}
-        </div>
-        <div class="shelf-spine-title ${titleLayout.sizeClass}">${titleLayout.lines.map((ln) => `<span class="shelf-spine-title-line">${esc(ln)}</span>`).join('')}</div>
-        <div class="shelf-spine-num">${book.seriesNumber ? esc(String(book.seriesNumber)) : ''}</div>
+        ${renderSpineInnerHtml(book, { spineUrl: '', spineWidth: width })}
       </div>
     `;
   };
@@ -973,20 +1080,29 @@ export async function renderShelvesView(container, books, collections, settings,
     }
   }
 
-  const rowMinHeight = Math.max(154, Math.round(202 * (cfg.bookScale / 100)));
+  // Запас высоты с учётом 68px верхнего headroom, чтобы увеличенный корешок никогда не обрезался!
+  const rowMinHeight = Math.max(222, Math.round(184 * (cfg.bookScale / 100)) + 68);
 
   container.innerHTML = `
-    <div class="shelves-stage shelves-bg-${escAttr(cfg.background)}">
-      <div class="shelves-bg-sticky shelves-bg-${escAttr(cfg.background)}" aria-hidden="true"></div>
+    <div class="shelves-stage shelves-bg-${escAttr(cfg.background)} ${_arrangeMode ? 'is-arrange-mode' : ''}">
+      <div class="shelves-bg-sticky shelves-bg-fixed shelves-bg-${escAttr(cfg.background)}" aria-hidden="true"></div>
       <div class="shelves-content">
         <div class="shelves-manual-bar">
           <button type="button" id="shelf-any-add" class="btn-secondary btn-small" style="width:auto">
             ${icon('plus', 14)} Новая полка
           </button>
-          <span class="text-small text-muted">Нажмите на табличку для настройки полки, или на декор для изменения его размера и места</span>
+          <button type="button" id="shelf-arrange-toggle" class="btn-secondary btn-small ${_arrangeMode ? 'active' : ''}" style="width:auto">
+            ↔ ${_arrangeMode ? 'Готово (расстановка)' : 'Расставить книги'}
+          </button>
+          <span class="text-small text-muted">
+            ${_arrangeMode
+              ? 'Перетаскивайте книги влево и вправо в любое свободное место полки'
+              : 'Нажмите на табличку для настройки полки или на «↔ Расставить книги» для свободного размещения'}
+          </span>
         </div>
         ${shelves.map((shelf, sIdx) => {
           const bucket = decorsByShelf[sIdx] || { left: [], center: [], right: [], after: new Map() };
+          const hasCustomOffsets = shelf.books.some((b) => (cfg.bookOffsets?.[b.id] || 0) > 0);
           let booksMarkup = '';
           if (shelf.books.length === 0) {
             booksMarkup = bucket.center.map(renderDecorItem).join('')
@@ -1013,7 +1129,12 @@ export async function renderShelvesView(container, books, collections, settings,
           }
           return `
             <section class="shelf-unit" data-shelf-id="${escAttr(shelf.id)}">
-              <div class="shelf-row" style="min-height:${rowMinHeight}px">
+              ${(_arrangeMode && hasCustomOffsets) ? `
+                <div class="shelf-arrange-reset-row">
+                  <button type="button" class="btn-secondary btn-small" data-reset-shelf-offsets="${escAttr(shelf.id)}" style="width:auto;padding:2px 10px;font-size:.72rem">↺ Сдвинуть книги вместе</button>
+                </div>
+              ` : ''}
+              <div class="shelf-row shelf-align-${escAttr(shelf.align)}" data-shelf-row="${escAttr(shelf.id)}" style="min-height:${rowMinHeight}px">
                 ${bucket.left.map(renderDecorItem).join('')}
                 ${booksMarkup}
                 ${bucket.right.map(renderDecorItem).join('')}
@@ -1023,7 +1144,7 @@ export async function renderShelvesView(container, books, collections, settings,
                 <button type="button" class="shelf-plaque is-editable"
                         data-plaque-shelf="${escAttr(shelf.id)}"
                         style="--plaque-bg:${escAttr(shelf.plaqueColor)};--plaque-fg:${escAttr(shelf.plaqueTextColor)}"
-                        title="Настроить подпись, цвет таблички и книги на полке">
+                        title="Настроить подпись, выравнивание, цвет таблички и книги на полке">
                   <span class="shelf-plaque-text">${esc(shelf.title)}</span>
                   <span class="shelf-plaque-count">${shelf.books.length}</span>
                 </button>
@@ -1035,20 +1156,19 @@ export async function renderShelvesView(container, books, collections, settings,
     </div>
   `;
 
-  // Статичный пользовательский задний фон (портрет / альбом) без растяжения на все полки!
+  // Полноэкранный статичный фон от края до края
   const stageEl = container.querySelector('.shelves-stage');
-  const bgStickyEl = container.querySelector('.shelves-bg-sticky');
+  const bgFixedEl = container.querySelector('.shelves-bg-sticky');
   const applyResponsiveCustomBg = () => {
     const customBgUrl = pickResponsiveShelfBackgroundUrl(assets);
     if (cfg.background === 'custom' && customBgUrl) {
-      if (bgStickyEl) {
-        bgStickyEl.style.backgroundImage = `url("${customBgUrl}")`;
-        bgStickyEl.style.backgroundSize = 'cover';
-        bgStickyEl.style.backgroundPosition = 'center center';
+      if (bgFixedEl) {
+        bgFixedEl.style.backgroundImage = `url("${customBgUrl}")`;
+        bgFixedEl.style.backgroundSize = 'cover';
+        bgFixedEl.style.backgroundPosition = 'center center';
       }
       if (stageEl) {
         stageEl.dataset.activeBgUrl = customBgUrl;
-        // Для обратной совместимости тестов/инспекции дублируем переменную CSS, но рисуем только в sticky-слое!
         stageEl.style.setProperty('--custom-shelf-bg', `url("${customBgUrl}")`);
       }
     }
@@ -1069,7 +1189,7 @@ export async function renderShelvesView(container, books, collections, settings,
     window.addEventListener('resize', container._shelfBgResizeHandler, { passive: true });
   }
 
-  // Пользовательская текстура доски полки (по умолчанию 'stretch' — одна цельная текстура на всю полку!)
+  // Текстура досок от края до края
   const customPlankUrl = assets.get('shelf_plank');
   if (cfg.plankStyle === 'custom' && customPlankUrl) {
     container.querySelectorAll('.shelf-plank').forEach((pl) => {
@@ -1091,7 +1211,6 @@ export async function renderShelvesView(container, books, collections, settings,
 
   applyCoverFallback(container);
 
-  // Автоподгонка ширины корешка под реальные пропорции загруженного изображения корешка!
   const widthScale = clampNum(cfg.spineWidthScale, 55, 165, 100) / 100;
   container.querySelectorAll('.shelf-book-spine.has-custom-spine').forEach((bookEl) => {
     const img = bookEl.querySelector('img.shelf-spine-img');
@@ -1128,6 +1247,23 @@ export async function renderShelvesView(container, books, collections, settings,
     openShelfPlaqueAndBooksModal(null, shelves, books, cfg, callbacks);
   });
 
+  container.querySelector('#shelf-arrange-toggle')?.addEventListener('click', () => {
+    _arrangeMode = !_arrangeMode;
+    callbacks.onRerender?.();
+  });
+
+  container.querySelectorAll('[data-reset-shelf-offsets]').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const sid = btn.dataset.resetShelfOffsets;
+      const targetShelf = shelves.find((s) => s.id === sid);
+      if (!targetShelf) return;
+      const nextOffsets = { ...cfg.bookOffsets };
+      targetShelf.books.forEach((b) => { delete nextOffsets[b.id]; });
+      await callbacks.onUpdateConfig?.({ ...cfg, bookOffsets: nextOffsets });
+      showToast('↺ Книги на полке сдвинуты вместе', 'info');
+    });
+  });
+
   container.querySelectorAll('[data-plaque-shelf]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const sid = btn.dataset.plaqueShelf;
@@ -1136,7 +1272,6 @@ export async function renderShelvesView(container, books, collections, settings,
     });
   });
 
-  // Клик по любому декору на полке открывает редактирование его размера, расположения и полки
   container.querySelectorAll('.shelf-decor[data-decor-id]').forEach((decEl) => {
     const openEdit = (e) => {
       e.stopPropagation();
@@ -1147,26 +1282,119 @@ export async function renderShelvesView(container, books, collections, settings,
     makeCardKeyboardAccessible(decEl, { label: decEl.getAttribute('aria-label') || 'Декор' });
   });
 
-  bindShelfInteraction(container, books, shelves, cfg, assets, callbacks);
+  if (_arrangeMode) {
+    bindFreeShelfArrangeInteraction(container, shelves, cfg, callbacks);
+  } else {
+    bindShelfInteraction(container, books, shelves, cfg, assets, callbacks);
+  }
 }
 
 // ═══════════════════════════════════════════════
-//  7. ВОССТАНОВЛЕННАЯ ТАКТИЛЬНАЯ ВОЛНА ПО КОРЕШКАМ + УМНАЯ ПРОКРУТКА У КРАЯ
+//  7A. СВОБОДНАЯ РАССТАНОВКА КНИГ В ЛЮБОМ МЕСТЕ НЕПОЛНОЙ ПОЛКИ
+// ═══════════════════════════════════════════════
+function bindFreeShelfArrangeInteraction(container, shelves, cfg, callbacks) {
+  container.querySelectorAll('.shelf-row').forEach((row) => {
+    let dragState = null;
+
+    row.addEventListener('pointerdown', (e) => {
+      const bookEl = e.target.closest('.shelf-book');
+      if (!bookEl) return;
+      e.preventDefault();
+      const bookId = bookEl.dataset.bookId;
+      const allBooks = [...row.querySelectorAll('.shelf-book')];
+      const idx = allBooks.indexOf(bookEl);
+      const nextEl = idx >= 0 && idx + 1 < allBooks.length ? allBooks[idx + 1] : null;
+      const nextId = nextEl?.dataset?.bookId || '';
+
+      const startOffset = parseInt(bookEl.style.marginLeft, 10) || Number(cfg.bookOffsets?.[bookId] || 0);
+      const nextStartOffset = nextEl
+        ? (parseInt(nextEl.style.marginLeft, 10) || Number(cfg.bookOffsets?.[nextId] || 0))
+        : 0;
+
+      // Свободное место на полке справа, чтобы книга не выталкивала соседей за пределы неполной полки
+      const rowW = row.clientWidth || 360;
+      let occupiedW = 32;
+      allBooks.forEach((el) => {
+        occupiedW += (el.offsetWidth || parseFloat(el.style.getPropertyValue('--book-w')) || 32) + 1;
+      });
+      const maxFreeSlack = Math.max(240, rowW - occupiedW + startOffset + nextStartOffset);
+
+      dragState = {
+        pointerId: e.pointerId,
+        bookEl,
+        bookId,
+        nextEl,
+        nextId,
+        startX: e.clientX,
+        startOffset,
+        nextStartOffset,
+        curOffset: startOffset,
+        curNextOffset: nextStartOffset,
+        maxFreeSlack,
+      };
+      bookEl.classList.add('is-arranging-book');
+      try { bookEl.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
+    });
+
+    row.addEventListener('pointermove', (e) => {
+      if (!dragState || dragState.pointerId !== e.pointerId) return;
+      const dx = Math.round(e.clientX - dragState.startX);
+      const nextVal = Math.max(0, Math.min(dragState.maxFreeSlack, dragState.startOffset + dx));
+      const actualDelta = nextVal - dragState.startOffset;
+
+      dragState.curOffset = nextVal;
+      dragState.bookEl.style.marginLeft = nextVal > 0 ? `${nextVal}px` : '';
+
+      // Компенсируем зазор следующей книги, чтобы двигалась именно выбранная книга внутри свободного пространства
+      if (dragState.nextEl && dragState.nextStartOffset > 0) {
+        const compensated = Math.max(0, dragState.nextStartOffset - actualDelta);
+        dragState.curNextOffset = compensated;
+        dragState.nextEl.style.marginLeft = compensated > 0 ? `${compensated}px` : '';
+      }
+    });
+
+    const finishDrag = async (e) => {
+      if (!dragState || dragState.pointerId !== e.pointerId) return;
+      const st = dragState;
+      dragState = null;
+      st.bookEl.classList.remove('is-arranging-book');
+      try { st.bookEl.releasePointerCapture?.(e.pointerId); } catch { /* ignore */ }
+
+      if (st.curOffset === st.startOffset && st.curNextOffset === st.nextStartOffset) return;
+
+      const nextOffsets = { ...cfg.bookOffsets };
+      if (st.curOffset > 0) nextOffsets[st.bookId] = st.curOffset;
+      else delete nextOffsets[st.bookId];
+
+      if (st.nextId) {
+        if (st.curNextOffset > 0) nextOffsets[st.nextId] = st.curNextOffset;
+        else delete nextOffsets[st.nextId];
+      }
+      await callbacks.onUpdateConfig?.({ ...cfg, bookOffsets: nextOffsets });
+    };
+
+    row.addEventListener('pointerup', finishDrag);
+    row.addEventListener('pointercancel', finishDrag);
+  });
+}
+
+// ═══════════════════════════════════════════════
+//  7B. ТАКТИЛЬНАЯ ВОЛНА ПО КОРЕШКАМ + УМНАЯ ПРОКРУТКА У КРАЯ
 // ═══════════════════════════════════════════════
 export function measureRowOverflow(row) {
   if (!row) return false;
   const cw = row.clientWidth || 0;
   if (cw <= 0) return false;
-  // Считаем реальную несмещённую ширину всех элементов полки, чтобы временный --shelf-shift не вызывал ложный скролл
   const children = [...row.children];
   if (children.length === 0) return false;
-  const gap = 4;
-  const padX = 32; // padding: 18px 16px 0
+  const gap = 1; // книги стоят плотно друг к другу (1px)
+  const padX = 48; // padding: 68px 24px 0
   let contentW = padX;
   for (let i = 0; i < children.length; i++) {
     const ch = children[i];
     const w = ch.offsetWidth || parseFloat(ch.style?.getPropertyValue('--book-w')) || 0;
-    contentW += w + (i > 0 ? gap : 0);
+    const ml = parseFloat(ch.style?.marginLeft) || Number(ch.dataset?.bookOffset || 0) || 0;
+    contentW += w + ml + (i > 0 ? gap : 0);
   }
   return contentW > cw + 3;
 }
@@ -1203,6 +1431,7 @@ function bindShelfInteraction(container, books, shelves, cfg, assets, callbacks)
     stopAutoScroll();
     if (!row) return;
     row.classList.remove('is-scrubbing');
+    row.closest('.shelf-unit')?.classList.remove('is-active-unit');
     row.querySelectorAll('.shelf-book').forEach((el) => {
       el.classList.remove('is-focused');
       el.style.removeProperty('--shelf-shift');
@@ -1216,13 +1445,14 @@ function bindShelfInteraction(container, books, shelves, cfg, assets, callbacks)
     if (activeRow && activeRow !== row) clearRowFocus(activeRow);
     activeRow = row;
     row.classList.add('is-scrubbing');
+    row.closest('.shelf-unit')?.classList.add('is-active-unit');
 
     const items = [...row.querySelectorAll('.shelf-book')];
     if (items.length === 0) return;
 
     let bestBook = null;
     let bestWeight = -1;
-    const sigma = 44;
+    const sigma = 40;
 
     const centers = items.map((el) => {
       const r = el.getBoundingClientRect();
@@ -1237,7 +1467,7 @@ function bindShelfInteraction(container, books, shelves, cfg, assets, callbacks)
         dx = centers[i] - clientX;
       } else {
         const targetIdx = focusedEl ? items.indexOf(focusedEl) : 0;
-        dx = (i - targetIdx) * 42;
+        dx = (i - targetIdx) * 34;
       }
 
       const w = Math.exp(-(dx * dx) / (2 * sigma * sigma));
@@ -1246,10 +1476,10 @@ function bindShelfInteraction(container, books, shelves, cfg, assets, callbacks)
         bestBook = el;
       }
 
-      const scale = (1 + 0.135 * w).toFixed(4);
-      const lift = (-12 * w).toFixed(2);
+      const scale = (1 + 0.14 * w).toFixed(4);
+      const lift = (-13 * w).toFixed(2);
       const sign = dx === 0 ? 0 : (dx < 0 ? -1 : 1);
-      const shiftVal = sign * 11 * (1 - w) * Math.exp(-Math.abs(dx) / 135);
+      const shiftVal = sign * 11.5 * (1 - w) * Math.exp(-Math.abs(dx) / 130);
       const shiftPx = Math.abs(shiftVal) < 0.3 ? 0 : Math.round(shiftVal * 10) / 10;
 
       el.style.setProperty('--book-scale', scale);
@@ -1261,11 +1491,6 @@ function bindShelfInteraction(container, books, shelves, cfg, assets, callbacks)
     focusedEl = bestBook;
   };
 
-  /**
-   * Автопрокрутка срабатывает ТОЛЬКО при ведении пальца к краю экрана И ТОЛЬКО если:
-   *   1) на полке реально больше книг, чем помещается на экране (is-scrollable),
-   *   2) есть куда прокручивать в выбранную сторону (scrollLeft > 0 или scrollLeft < maxScroll).
-   */
   const computeEdgeSpeed = (row) => {
     if (!row || pointerId === null || !row.classList.contains('is-scrollable')) return 0;
     const rect = row.getBoundingClientRect();
@@ -1317,7 +1542,7 @@ function bindShelfInteraction(container, books, shelves, cfg, assets, callbacks)
     if (!book) return;
     lastOpenTs = now;
     const originRect = bookEl.getBoundingClientRect?.() || null;
-    openBookFlipPreview(book, shelves, cfg, assets, callbacks, originRect);
+    openBookFlipPreview(book, shelves, cfg, assets, callbacks, originRect, bookEl);
   };
 
   container.querySelectorAll('.shelf-row').forEach((row) => {
@@ -1397,7 +1622,6 @@ function bindShelfInteraction(container, books, shelves, cfg, assets, callbacks)
       if (pointerId === null) clearRowFocus(row);
     });
 
-    // Поддержка прокрутки колёсиком мыши на ПК только для переполненных полок
     row.addEventListener('wheel', (e) => {
       if (!row.classList.contains('is-scrollable')) return;
       if (Math.abs(e.deltaX) > Math.abs(e.deltaY) || e.shiftKey) {
@@ -1418,12 +1642,12 @@ function bindShelfInteraction(container, books, shelves, cfg, assets, callbacks)
 }
 
 // ═══════════════════════════════════════════════
-//  8. ВЫРАЗИТЕЛЬНЫЙ 3D-РАЗВОРОТ НА 90° + ИНДИВИДУАЛЬНЫЙ РАЗМЕР КНИГИ
+//  8. АНАТОМИЧЕСКАЯ 3D-КНИГА СО СРЕЗОМ СТРАНИЦ + ОБРАТНАЯ АНИМАЦИЯ НА ПОЛКУ
 // ═══════════════════════════════════════════════
 export function openBookShelfSizeModal(book, cfg, callbacks) {
   const curOv = cfg.bookSizeOverrides?.[book.id] || {};
   let heightPct = curOv.heightPct || 100;
-  let widthPx = curOv.widthPx || 0; // 0 = авто (по фото корешка или страницам)
+  let widthPx = curOv.widthPx || 0;
 
   const overlay = document.createElement('div');
   overlay.className = 'overlay';
@@ -1444,7 +1668,7 @@ export function openBookShelfSizeModal(book, cfg, callbacks) {
         </div>
         <div class="form-group">
           <label>Толщина корешка: <strong id="bsz-w-val">${widthPx > 0 ? `${widthPx} px` : 'Авто (по фото корешка / стр.)'}</strong></label>
-          <input type="range" id="bsz-w" min="14" max="100" step="1" value="${widthPx || 38}"/>
+          <input type="range" id="bsz-w" min="14" max="100" step="1" value="${widthPx || 32}"/>
           <label class="ai-proxy-check mt-8" style="margin-bottom:0">
             <input type="checkbox" id="bsz-w-auto" ${widthPx === 0 ? 'checked' : ''}/>
             <span>Автоматическая толщина (по пропорциям фото корешка или количеству страниц)</span>
@@ -1475,7 +1699,7 @@ export function openBookShelfSizeModal(book, cfg, callbacks) {
       widthPx = 0;
       wVal.textContent = 'Авто (по фото корешка / стр.)';
     } else {
-      widthPx = Number(wInp.value) || 38;
+      widthPx = Number(wInp.value) || 32;
       wVal.textContent = `${widthPx} px`;
     }
   };
@@ -1511,14 +1735,15 @@ export function openBookShelfSizeModal(book, cfg, callbacks) {
 }
 
 /**
- * Кинематографичный 2-фазный разворот книги на 90° от корешка к обложке:
- *   Фаза 1 (0..860ms): книга с реальной 3D-перспективой и боковой гранью корешка
- *                      плавно поворачивается на 90° вокруг вертикальной оси и приближается,
- *                      задний план мягко размывается.
- *   Фаза 2 (задержка 660ms, длительность 520ms): плавно проявляются подложка карточки,
- *                      название, автор, бейджи и кнопки действий вокруг обложки.
+ * Полноценный 3D-макет физической книги:
+ *   — 100% идентичный корешок с полки (масштабируемый векторный клон с автором, названием, серией и цветами);
+ *   — Увеличенная фаза показа корешка при вылете с полки;
+ *   — Скруглённый переплётный шарнир между корешком и обложкой (без острого угла коробки 90°);
+ *   — Объёмный блок страниц (верхний, боковой и нижний срез под корешком и обложкой) с живым выбором цвета среза;
+ *   — Для книг обложкой вперёд — плавный вылет и возврат на полку БЕЗ поворота на 90°;
+ *   — При закрытии — обратная анимация: интерфейс исчезает, а книга улетает обратно на своё место на полке!
  */
-export function openBookFlipPreview(book, shelves, cfg, assets, callbacks = {}, originRect = null) {
+export function openBookFlipPreview(book, shelves, cfg, assets, callbacks = {}, originRect = null, sourceBookEl = null) {
   const overlay = document.createElement('div');
   overlay.className = 'overlay shelf-flip-overlay is-backdrop-entering';
   overlay.setAttribute('role', 'dialog');
@@ -1528,44 +1753,86 @@ export function openBookFlipPreview(book, shelves, cfg, assets, callbacks = {}, 
   const coverSrc = safeUrl(book.coverUrl || book.cover || '');
   const spineKey = `spine_${book.id}`;
   const spineUrl = assets?.get(spineKey) || '';
-  const palette = _paletteCache.get(coverSrc) || fallbackPaletteForBook(book);
   const currentMode = cfg.bookDisplay[book.id] === 'cover' ? 'cover' : 'spine';
+  const isFaceOutOnShelf = currentMode === 'cover';
   const hasSpineImg = Boolean(spineUrl);
   const st = BOOK_STATUSES[book.status] || BOOK_STATUSES.wishlist;
 
-  const spineThickness = Math.max(26, Math.min(54, Math.round(
-    computeShelfBookDimensions(book, cfg, {
-      hasCustomSpine: hasSpineImg,
-      customSpineAspect: _spineAspectCache.get(spineKey) || 0,
-    }).width
-  )));
+  // Считываем точные живые цвета корешка прямо с элемента книги на полке (100% совпадение!)
+  const fallbackPal = _paletteCache.get(coverSrc) || fallbackPaletteForBook(book);
+  const liveBg = sourceBookEl?.style?.getPropertyValue('--spine-bg')?.trim() || fallbackPal.bg;
+  const liveBgDark = sourceBookEl?.style?.getPropertyValue('--spine-bg-dark')?.trim() || fallbackPal.bgDark;
+  const liveFg = sourceBookEl?.style?.getPropertyValue('--spine-fg')?.trim() || fallbackPal.fg;
 
-  let startTransform = 'translate3d(0px, 22px, -50px) scale(0.48) rotateY(88deg)';
+  const titleLayout = layoutSpineTitle(book.title);
+  const shelfDims = computeShelfBookDimensions(book, cfg, {
+    lineCount: titleLayout.lines.length,
+    hasCustomSpine: hasSpineImg,
+    customSpineAspect: _spineAspectCache.get(spineKey) || 0,
+  });
+  const actualShelfW = Math.round(parseFloat(sourceBookEl?.style?.getPropertyValue('--book-w')) || shelfDims.width);
+  const actualShelfH = Math.round(parseFloat(sourceBookEl?.style?.getPropertyValue('--book-h')) || shelfDims.height);
+
+  // Реальная толщина 3D-книги пропорциональна корешку на полке (при высоте 3D-макета 324px)
+  const book3dH = 324;
+  const spine3dW = Math.max(26, Math.min(72, Math.round(book3dH * (actualShelfW / Math.max(100, actualShelfH)))));
+  const spineScaleX = (spine3dW / Math.max(12, actualShelfW)).toFixed(4);
+  const spineScaleY = (book3dH / Math.max(100, actualShelfH)).toFixed(4);
+
+  let currentEdgeColor = cfg.bookEdgeColors?.[book.id] || '#ebe1cf';
+
+  // Вычисляем координаты вылета и возврата на полку
+  let dx = 0;
+  let dy = 34;
+  let sc = 0.52;
   if (originRect && originRect.width > 0 && typeof window !== 'undefined' && window.innerWidth > 0) {
     const vw = window.innerWidth;
     const vh = window.innerHeight;
-    const targetCenterY = Math.max(150, vh * 0.34);
-    const dx = Math.round((originRect.left + originRect.width / 2) - vw / 2);
-    const dy = Math.round((originRect.top + originRect.height / 2) - targetCenterY);
-    const sc = Math.max(0.34, Math.min(0.76, originRect.height / 324));
-    startTransform = `translate3d(${dx}px, ${dy}px, -50px) scale(${sc.toFixed(3)}) rotateY(88deg)`;
+    const targetCenterY = Math.max(165, vh * 0.33);
+    dx = Math.round((originRect.left + originRect.width / 2) - vw / 2);
+    dy = Math.round((originRect.top + originRect.height / 2) - targetCenterY);
+    sc = Number(Math.max(0.32, Math.min(0.78, originRect.height / book3dH)).toFixed(3));
   }
+
+  // Прячем исходную книгу на полке на время вылета и полёта обратно, чтобы она физически «вылетала» со своего места
+  if (sourceBookEl) sourceBookEl.classList.add('is-flying-away');
 
   overlay.innerHTML = `
     <div class="shelf-flip-stage">
-      <div class="shelf-flip-card is-flipping">
+      <div class="shelf-flip-card ${isFaceOutOnShelf ? 'is-faceout-mode' : 'is-spine-mode'} is-entering-flight"
+           style="--flight-dx:${dx}px;--flight-dy:${dy}px;--flight-sc:${sc}">
         <div class="shelf-flip-3d-viewport">
-          <div class="shelf-flip-3d-book" style="--flip-start:${startTransform};--spine-3d-w:${spineThickness}px;--spine-bg:${palette.bg};--spine-fg:${palette.fg}">
-            <div class="shelf-flip-3d-spine" aria-hidden="true">
-              ${spineUrl ? `<img src="${escAttr(spineUrl)}" alt=""/>` : `<span>${esc((book.title || '').slice(0, 32))}</span>`}
+          <div class="shelf-flip-3d-book" id="sf-3d-book"
+               style="--spine-3d-w:${spine3dW}px;--spine-bg:${escAttr(liveBg)};--spine-bg-dark:${escAttr(liveBgDark)};--spine-fg:${escAttr(liveFg)};--edge-color:${escAttr(currentEdgeColor)}">
+            <!-- Задняя крышка переплёта -->
+            <div class="shelf-flip-back-cover" aria-hidden="true"></div>
+
+            <!-- Объёмный блок страниц (боковой, верхний и нижний срез под корешком и обложкой) -->
+            <div class="shelf-flip-pages shelf-flip-pages-right" aria-hidden="true"></div>
+            <div class="shelf-flip-pages shelf-flip-pages-bottom" aria-hidden="true"></div>
+            <div class="shelf-flip-pages shelf-flip-pages-top" aria-hidden="true"></div>
+
+            <!-- Скруглённый переплётный шарнир между корешком и обложкой (без острого угла 90°) -->
+            <div class="shelf-flip-3d-hinge" aria-hidden="true"></div>
+
+            <!-- Корешок: 100% идентичный корешку на полке -->
+            <div class="shelf-flip-3d-spine ${hasSpineImg ? 'has-custom-spine' : ''}" aria-hidden="true">
+              <div class="shelf-flip-spine-clone ${hasSpineImg ? 'has-custom-spine' : ''}"
+                   style="width:${actualShelfW}px;height:${actualShelfH}px;transform:scale(${spineScaleX}, ${spineScaleY})">
+                ${renderSpineInnerHtml(book, { spineUrl, spineWidth: actualShelfW, includeBookmark: true })}
+              </div>
             </div>
+
+            <!-- Передняя обложка с переплётной канавкой у корешка -->
             <div class="shelf-flip-cover-wrap">
               ${coverSrc
                 ? `<img class="shelf-flip-cover" src="${esc(coverSrc)}" alt="${escAttr(book.title)}" referrerpolicy="no-referrer" data-cover-fallback data-cover-title="${escAttr(book.title)}" data-cover-placeholder-class="shelf-flip-cover shelf-flip-placeholder"/>`
                 : coverPlaceholderHtml(book.title, 'shelf-flip-cover shelf-flip-placeholder')}
+              <div class="shelf-flip-hinge-groove" aria-hidden="true"></div>
             </div>
           </div>
         </div>
+
         <div class="shelf-flip-meta">
           <div class="shelf-flip-title">${esc(book.title || 'Без названия')}</div>
           ${book.author ? `<div class="shelf-flip-author">${esc(book.author)}</div>` : ''}
@@ -1573,10 +1840,24 @@ export function openBookFlipPreview(book, shelves, cfg, assets, callbacks = {}, 
             <span class="badge">${esc(st.label)}</span>
             ${book.series ? `<span class="badge">${esc(book.series)}${book.seriesNumber ? ` #${esc(String(book.seriesNumber))}` : ''}</span>` : ''}
           </div>
+
+          <!-- Выбор цвета среза страниц прямо с живым 3D-предпросмотром -->
+          <div class="shelf-edge-picker-bar">
+            <span class="text-small text-muted">Срез:</span>
+            <div class="shelf-edge-dots">
+              ${PAGE_EDGE_PRESETS.map((p) => `
+                <button type="button" class="shelf-edge-dot ${p.color.toLowerCase() === currentEdgeColor.toLowerCase() ? 'active' : ''}"
+                        data-sf-edge="${p.color}" title="${escAttr(p.label)}" style="background:${p.color}"></button>
+              `).join('')}
+              <input type="color" id="sf-edge-custom" value="${escAttr(currentEdgeColor)}" title="Свой цвет среза страниц"
+                     style="width:24px;height:24px;padding:0;border:none;border-radius:50%;cursor:pointer;background:transparent"/>
+            </div>
+          </div>
+
           <div class="shelf-flip-actions">
             <button type="button" id="sf-open-detail" class="btn-primary">${icon('bookOpen', 15)} Открыть карточку</button>
             <button type="button" id="sf-toggle-display" class="btn-secondary">
-              ${currentMode === 'cover' ? 'На полке: корешком вперёд' : 'На полке: обложкой вперёд'}
+              ${isFaceOutOnShelf ? 'На полке: корешком вперёд' : 'На полке: обложкой вперёд'}
             </button>
             <div class="flex gap-8" style="width:100%">
               ${Array.isArray(shelves) && shelves.length > 0 ? `
@@ -1599,61 +1880,147 @@ export function openBookFlipPreview(book, shelves, cfg, assets, callbacks = {}, 
   applyCoverFallback(overlay);
 
   const flipCard = overlay.querySelector('.shelf-flip-card');
+  const book3dEl = overlay.querySelector('#sf-3d-book');
   let uiTimer = null;
+  let closeTimer = null;
+  let isClosing = false;
+
+  const revealDelay = isFaceOutOnShelf ? 560 : FLIP_UI_REVEAL_DELAY_MS;
+
   if (flipCard) {
     void flipCard.offsetWidth;
     requestAnimationFrame(() => {
       overlay.classList.remove('is-backdrop-entering');
-      flipCard.classList.remove('is-flipping');
       uiTimer = setTimeout(() => {
-        if (flipCard.isConnected) flipCard.classList.add('is-ui-visible');
-      }, FLIP_UI_REVEAL_DELAY_MS);
+        if (flipCard.isConnected && !isClosing) {
+          flipCard.classList.remove('is-entering-flight');
+          flipCard.classList.add('is-ui-visible');
+        }
+      }, revealDelay);
     });
   }
 
-  const close = () => {
+  const restoreSourceBook = () => {
+    if (sourceBookEl) sourceBookEl.classList.remove('is-flying-away');
+  };
+
+  const destroyOverlayImmediate = () => {
     if (uiTimer) clearTimeout(uiTimer);
+    if (closeTimer) clearTimeout(closeTimer);
+    restoreSourceBook();
     overlay.remove();
     untrackOverlay(overlay);
   };
-  trackOverlay(overlay, { onClose: close });
 
-  overlay.addEventListener('click', (e) => {
-    if (e.target === overlay || e.target.classList.contains('shelf-flip-stage')) close();
+  /**
+   * Обратная анимация закрытия:
+   *   1) мгновенно плавно гаснет интерфейс вокруг книги (.is-ui-visible снимается);
+   *   2) книга улетает обратно на своё место на полке (с разворотом в корешок либо без разворота, если стояла обложкой);
+   *   3) размытие фона рассеивается, исходная книга на полке проявляется.
+   */
+  const closeWithReverseAnimation = () => {
+    if (isClosing) return;
+    isClosing = true;
+    if (uiTimer) clearTimeout(uiTimer);
+    untrackOverlay(overlay);
+
+    flipCard?.classList.remove('is-ui-visible', 'is-entering-flight');
+    // Перезапускаем CSS-ключевые кадры на вылет обратно к полке
+    void flipCard?.offsetWidth;
+    flipCard?.classList.add('is-closing-flight');
+    overlay.classList.add('is-backdrop-leaving');
+
+    const dur = isFaceOutOnShelf ? 660 : FLIP_CLOSE_DURATION_MS;
+    closeTimer = setTimeout(() => {
+      restoreSourceBook();
+      overlay.remove();
+    }, dur);
+  };
+
+  trackOverlay(overlay, { onClose: closeWithReverseAnimation });
+
+  // Живое переключение цвета среза страниц прямо на 3D-макете
+  const applyEdgeColor = async (hex) => {
+    const clean = sanitizeHexColor(hex, '#ebe1cf');
+    currentEdgeColor = clean;
+    book3dEl?.style.setProperty('--edge-color', clean);
+    overlay.querySelectorAll('[data-sf-edge]').forEach((d) => {
+      d.classList.toggle('active', d.dataset.sfEdge.toLowerCase() === clean.toLowerCase());
+    });
+    const customInp = overlay.querySelector('#sf-edge-custom');
+    if (customInp) customInp.value = clean;
+
+    const nextEdgeMap = { ...cfg.bookEdgeColors };
+    if (clean === '#ebe1cf') delete nextEdgeMap[book.id];
+    else nextEdgeMap[book.id] = clean;
+    cfg.bookEdgeColors = nextEdgeMap;
+    // Тихо сохраняем в настройки без закрытия открытого 3D-просмотра
+    await callbacks.onSaveConfigSilent?.({ ...cfg, bookEdgeColors: nextEdgeMap });
+    if (!callbacks.onSaveConfigSilent) {
+      // Фолбэк: обновится при следующем действии или сразу через onUpdateConfig без закрытия
+      cfg._dirtyEdge = true;
+    }
+  };
+
+  overlay.querySelectorAll('[data-sf-edge]').forEach((dot) => {
+    dot.addEventListener('click', () => applyEdgeColor(dot.dataset.sfEdge));
   });
-  overlay.querySelector('#sf-close')?.addEventListener('click', close);
-  overlay.querySelector('#sf-open-detail')?.addEventListener('click', () => {
-    close();
+  overlay.querySelector('#sf-edge-custom')?.addEventListener('input', (e) => {
+    applyEdgeColor(e.target.value);
+  });
+
+  const flushDirtyEdgeBeforeClose = async () => {
+    if (cfg._dirtyEdge) {
+      delete cfg._dirtyEdge;
+      await callbacks.onUpdateConfig?.({ ...cfg });
+    }
+  };
+
+  overlay.addEventListener('click', async (e) => {
+    if (e.target === overlay || e.target.classList.contains('shelf-flip-stage')) {
+      await flushDirtyEdgeBeforeClose();
+      closeWithReverseAnimation();
+    }
+  });
+  overlay.querySelector('#sf-close')?.addEventListener('click', async () => {
+    await flushDirtyEdgeBeforeClose();
+    closeWithReverseAnimation();
+  });
+  overlay.querySelector('#sf-open-detail')?.addEventListener('click', async () => {
+    await flushDirtyEdgeBeforeClose();
+    destroyOverlayImmediate();
     callbacks.onOpenBook?.(book.id);
   });
   overlay.querySelector('#sf-toggle-display')?.addEventListener('click', async () => {
-    const nextMode = currentMode === 'cover' ? 'spine' : 'cover';
+    const nextMode = isFaceOutOnShelf ? 'spine' : 'cover';
+    destroyOverlayImmediate();
     await callbacks.onUpdateConfig?.({
       ...cfg,
       bookDisplay: { ...cfg.bookDisplay, [book.id]: nextMode },
     });
-    close();
     showToast(nextMode === 'cover' ? '📖 Книга поставлена обложкой вперёд' : '📚 Книга поставлена корешком вперёд', 'success');
   });
-  overlay.querySelector('#sf-move-shelf')?.addEventListener('click', () => {
-    close();
+  overlay.querySelector('#sf-move-shelf')?.addEventListener('click', async () => {
+    await flushDirtyEdgeBeforeClose();
+    destroyOverlayImmediate();
     openMoveBookToShelfModal(book, shelves, cfg, callbacks);
   });
-  overlay.querySelector('#sf-book-size')?.addEventListener('click', () => {
-    close();
+  overlay.querySelector('#sf-book-size')?.addEventListener('click', async () => {
+    await flushDirtyEdgeBeforeClose();
+    destroyOverlayImmediate();
     openBookShelfSizeModal(book, cfg, callbacks);
   });
   overlay.querySelector('#sf-spine-capture')?.addEventListener('click', async () => {
     const blob = await openSpineCaptureAndCropModal({ bookTitle: book.title });
     if (!blob) return;
     await saveShelfAssetBlob(spineKey, blob);
-    close();
+    destroyOverlayImmediate();
     callbacks.onRerender?.();
     showToast('✅ Корешок подогнан и сохранён', 'success');
   });
   overlay.querySelector('#sf-spine-del')?.addEventListener('click', async () => {
     await removeShelfAsset(spineKey);
-    close();
+    destroyOverlayImmediate();
     callbacks.onRerender?.();
     showToast('🗑️ Корешок удалён — используется цвет обложки', 'info');
   });
@@ -1938,7 +2305,6 @@ export async function openSpineCropEditor(fileOrBlob, { allowRetake = false, ini
       const sy = Math.round(box.y * photoCanvas.height);
       const sw = Math.max(20, Math.round(box.w * photoCanvas.width));
       const sh = Math.max(60, Math.round(box.h * photoCanvas.height));
-      // Сохраняем ТОЧНЫЕ пропорции выделенного пользователем корешка (sw / sh)!
       const targetH = 640;
       const targetW = Math.max(36, Math.min(480, Math.round(targetH * (sw / sh))));
       const out = document.createElement('canvas');
@@ -1970,17 +2336,12 @@ async function resizeImageToBlob(file, maxW, maxH, mime = 'image/jpeg') {
   }
 }
 
-/**
- * Универсальный кроппер:
- *   — для заднего фона полок поддерживает переключение Портрет (9:16) ↔ Альбомный (16:9 для планшетов и ПК);
- *   — для текстуры доски полки поддерживает широкий формат доски (8:1).
- */
 export async function openImageCropModal(file, {
   title = 'Обрезать фон полок',
   aspect = 9 / 16,
   outW = 900,
   outH = 1600,
-  initialOrientation = 'portrait', // 'portrait' | 'landscape' | 'plank'
+  initialOrientation = 'portrait',
   allowOrientationSwitch = false,
   returnMeta = false,
   applyLabel = 'Применить',
@@ -2031,8 +2392,8 @@ export async function openImageCropModal(file, {
           ` : ''}
           <div class="text-small text-muted mb-8" id="crop-hint">
             ${orientation === 'plank'
-              ? 'Выделите цельную полосу текстуры доски — она ляжет на всю ширину полки без склеек.'
-              : 'Фон остаётся статичным при прокрутке полок (не растягивается). Перетаскивайте изображение пальцем или мышью.'}
+              ? 'Выделите цельную полосу текстуры доски — она ляжет от края до края полки без склеек.'
+              : 'Фон применяется от края до края экрана и остаётся статичным при прокрутке полок.'}
           </div>
           <div class="shelf-crop-portrait-wrap">
             <div class="shelf-crop-frame ${orientation === 'landscape' ? 'is-landscape' : orientation === 'plank' ? 'is-plank' : ''}" id="crop-frame" style="aspect-ratio:${curAspect}">
@@ -2130,7 +2491,7 @@ export async function openImageCropModal(file, {
 }
 
 // ═══════════════════════════════════════════════
-//  11. РЕДАКТОР ПОЛКИ И ТАБЛИЧКИ
+//  11. РЕДАКТОР ПОЛКИ, ТАБЛИЧКИ И ВЫРАВНИВАНИЯ КНИГ НА ПОЛКЕ
 // ═══════════════════════════════════════════════
 function openMoveBookToShelfModal(book, shelves, cfg, callbacks) {
   const overlay = document.createElement('div');
@@ -2194,6 +2555,7 @@ function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks) 
   let currentColor = ov.plaqueColor || shelf?.plaqueColor || cfg.defaultPlaqueColor || '#b89149';
   let customTextColor = ov.plaqueTextColor || '';
   let useAutoText = !customTextColor;
+  let currentAlign = ov.align || shelf?.align || 'left';
   const selectedIds = new Set((shelf?.books || []).map((b) => b.id));
 
   const overlay = document.createElement('div');
@@ -2211,6 +2573,16 @@ function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks) 
         <div class="form-group">
           <label>Подпись на табличке</label>
           <input type="text" id="sp-title" value="${escAttr(shelf?.title || '')}" placeholder="Например: Любимая фантастика"/>
+        </div>
+
+        <div class="form-group">
+          <label>Расположение книг на полке (если полка заполнена не полностью)</label>
+          <select id="sp-align">
+            <option value="left" ${currentAlign === 'left' ? 'selected' : ''}>Слева (или свободная расстановка «↔ Расставить»)</option>
+            <option value="center" ${currentAlign === 'center' ? 'selected' : ''}>По центру полки</option>
+            <option value="right" ${currentAlign === 'right' ? 'selected' : ''}>У правого края полки</option>
+            <option value="space-around" ${currentAlign === 'space-around' ? 'selected' : ''}>Равномерно по всей ширине полки</option>
+          </select>
         </div>
 
         <div class="form-group">
@@ -2275,6 +2647,7 @@ function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks) 
   trackOverlay(overlay, { onClose: close });
 
   const titleInp = overlay.querySelector('#sp-title');
+  const alignSel = overlay.querySelector('#sp-align');
   const livePlaque = overlay.querySelector('#sp-live-plaque');
   const liveText = overlay.querySelector('#sp-live-text');
   const colorInp = overlay.querySelector('#sp-plaque-color');
@@ -2290,6 +2663,7 @@ function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks) 
   };
 
   titleInp.addEventListener('input', refreshLive);
+  alignSel.addEventListener('change', () => { currentAlign = alignSel.value; });
   overlay.querySelectorAll('[data-plaque-preset]').forEach((btn) => {
     btn.addEventListener('click', () => {
       currentColor = btn.dataset.plaquePreset;
@@ -2374,6 +2748,7 @@ function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks) 
       title: (!isNew && newTitle === shelf?.defaultTitle) ? '' : (newTitle || ''),
       plaqueColor: applyAll ? '' : currentColor,
       plaqueTextColor: applyAll ? '' : fgToSave,
+      align: currentAlign,
       bookOrder: checkedBookIds,
     };
 
@@ -2409,7 +2784,7 @@ function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks) 
 }
 
 // ═══════════════════════════════════════════════
-//  12. ДОБАВЛЕНИЕ И РЕДАКТИРОВАНИЕ ДЕКОРА (ПРЕСЕТНОГО И СВОЕГО)
+//  12. ДОБАВЛЕНИЕ И РЕДАКТИРОВАНИЕ ДЕКОРА (ДО 280 PX)
 // ═══════════════════════════════════════════════
 export function openDecorConfigModal(shelves, cfg, callbacks, existingDecor = null) {
   const isEdit = Boolean(existingDecor && existingDecor.id);
@@ -2422,7 +2797,7 @@ export function openDecorConfigModal(shelves, cfg, callbacks, existingDecor = nu
   let customBlob = null;
   let existingAssetUrl = '';
   let tempBlobUrl = '';
-  let size = existingDecor?.size || 68;
+  let size = existingDecor?.size || 78;
   const initialShelfId = existingDecor?.shelfId
     || shelves[existingDecor?.shelfIndex || 0]?.id
     || shelves[0]?.id
@@ -2473,12 +2848,12 @@ export function openDecorConfigModal(shelves, cfg, callbacks, existingDecor = nu
         </div>
 
         <div class="form-group">
-          <label>Размер рядом с корешком книги (<span id="dc-size-val">${size}</span> px)</label>
+          <label>Размер рядом с корешком книги (<span id="dc-size-val">${size}</span> px, макс. ${MAX_DECOR_SIZE} px)</label>
           <div class="dc-size-stage">
-            <div class="dc-size-shelf">
+            <div class="dc-size-shelf" style="min-height:240px">
               <div class="shelf-book shelf-book-spine dc-ref-book"
-                   style="--book-w:40px;--book-h:172px;--spine-bg:#6e2323;--spine-bg-dark:#471414;--spine-fg:#f6e3ba">
-                <div class="shelf-spine-author"><span>Михаил</span><span>Булгаков</span></div>
+                   style="--book-w:32px;--book-h:172px;--spine-bg:#6e2323;--spine-bg-dark:#471414;--spine-fg:#f6e3ba">
+                <div class="shelf-spine-author" style="font-size:6.8px"><span>Михаил</span><span>Булгаков</span></div>
                 <div class="shelf-spine-title is-long">
                   <span class="shelf-spine-title-line">Мастер и</span>
                   <span class="shelf-spine-title-line">Маргарита</span>
@@ -2489,7 +2864,7 @@ export function openDecorConfigModal(shelves, cfg, callbacks, existingDecor = nu
             </div>
             <div class="shelf-plank shelf-plank-oak-dark" style="height:14px"></div>
           </div>
-          <input type="range" id="dc-size-range" min="32" max="150" value="${size}" class="mt-8"/>
+          <input type="range" id="dc-size-range" min="32" max="${MAX_DECOR_SIZE}" value="${size}" class="mt-8"/>
         </div>
 
         <div class="form-row">
@@ -2574,7 +2949,7 @@ export function openDecorConfigModal(shelves, cfg, callbacks, existingDecor = nu
   fileInp.addEventListener('change', async () => {
     const file = fileInp.files?.[0];
     if (!file) return;
-    customBlob = await resizeImageToBlob(file, 360, 360, 'image/png');
+    customBlob = await resizeImageToBlob(file, 460, 460, 'image/png');
     if (tempBlobUrl) URL.revokeObjectURL(tempBlobUrl);
     tempBlobUrl = URL.createObjectURL(customBlob);
     chosenType = 'custom';
@@ -2583,7 +2958,7 @@ export function openDecorConfigModal(shelves, cfg, callbacks, existingDecor = nu
   });
 
   sizeRange.addEventListener('input', () => {
-    size = Number(sizeRange.value) || 64;
+    size = Number(sizeRange.value) || 78;
     renderPreview();
   });
 
@@ -2640,13 +3015,13 @@ export function openDecorConfigModal(shelves, cfg, callbacks, existingDecor = nu
 }
 
 // ═══════════════════════════════════════════════
-//  13. КОНСТРУКТОР СОБСТВЕННЫХ ГИРЛЯНД (КЛОНИРОВАНИЕ 1 ФОНАРИКА ИЛИ СВОЯ ЛЕНТА)
+//  13. КОНСТРУКТОР СОБСТВЕННЫХ ГИРЛЯНД
 // ═══════════════════════════════════════════════
 export function openGarlandBuilderModal(shelves, cfg, callbacks, existingGarland = null) {
   const isEdit = Boolean(existingGarland && existingGarland.id);
   const gId = isEdit ? existingGarland.id : ('gar_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5));
 
-  let state = normalizeCustomGarland(existingGarland || {
+  const state = normalizeCustomGarland(existingGarland || {
     id: gId,
     name: 'Мои фонарики',
     mode: 'lantern',
@@ -2688,10 +3063,10 @@ export function openGarlandBuilderModal(shelves, cfg, callbacks, existingGarland
           <label>Живой предпросмотр на полке</label>
           <div class="gb-live-stage">
             <div class="gb-live-books">
-              <div class="shelf-book shelf-book-spine" style="--book-w:34px;--book-h:104px;--spine-bg:#6e2323;--spine-bg-dark:#471414"></div>
-              <div class="shelf-book shelf-book-spine" style="--book-w:38px;--book-h:112px;--spine-bg:#1e3557;--spine-bg-dark:#122038"></div>
-              <div class="shelf-book shelf-book-spine" style="--book-w:32px;--book-h:98px;--spine-bg:#214d3d;--spine-bg-dark:#133025"></div>
-              <div class="shelf-book shelf-book-spine" style="--book-w:40px;--book-h:110px;--spine-bg:#8f6528;--spine-bg-dark:#5e4016"></div>
+              <div class="shelf-book shelf-book-spine" style="--book-w:30px;--book-h:104px;--spine-bg:#6e2323;--spine-bg-dark:#471414"></div>
+              <div class="shelf-book shelf-book-spine" style="--book-w:32px;--book-h:112px;--spine-bg:#1e3557;--spine-bg-dark:#122038"></div>
+              <div class="shelf-book shelf-book-spine" style="--book-w:28px;--book-h:98px;--spine-bg:#214d3d;--spine-bg-dark:#133025"></div>
+              <div class="shelf-book shelf-book-spine" style="--book-w:34px;--book-h:110px;--spine-bg:#8f6528;--spine-bg-dark:#5e4016"></div>
             </div>
             <div class="shelf-plank shelf-plank-oak-dark" id="gb-live-plank" style="height:22px">
               <div id="gb-live-garland"></div>
@@ -2941,7 +3316,7 @@ export function renderShelvesSettingsMarkup(settings) {
   return `
     <div class="settings-section" id="set-shelves-section">
       <h3>${icon('layers', 15)} Настройка полок <span class="badge">фон · доски · книги · гирлянды · декор</span></h3>
-      <p class="hint">Персонализируйте книжный шкаф: статичный фон (портрет и альбом), цельную текстуру полок, размер и толщину книг, конструктор гирлянд из фонариков и декор.</p>
+      <p class="hint">Полноэкранные полки от края до края: статичный фон (портрет и альбом), цельная текстура досок, размер и толщина книг, конструктор гирлянд из фонариков и крупный декор до ${MAX_DECOR_SIZE} px.</p>
 
       <div class="form-group">
         <label>Сортировка полок по умолчанию</label>
@@ -2962,10 +3337,9 @@ export function renderShelvesSettingsMarkup(settings) {
           <input type="range" id="set-shelf-spine-width" min="55" max="165" step="5" value="${cfg.spineWidthScale}"/>
         </div>
       </div>
-      <div class="form-hint mb-12">Фото-корешки отображаются цельно без старых полей и автоматически подстраиваются под реальную ширину снимка корешка. Индивидуальный размер каждой книги можно задать по клику на книгу на полке.</div>
 
       <div class="form-group">
-        <label>Статичный задний фон полок</label>
+        <label>Статичный задний фон от края до края</label>
         <div class="shelf-swatch-row">
           ${SHELF_BACKGROUNDS.map((b) => `
             <button type="button" class="shelf-swatch ${cfg.background === b.id ? 'active' : ''}"
@@ -3045,7 +3419,7 @@ export function renderShelvesSettingsMarkup(settings) {
       </div>
 
       <div class="form-group">
-        <label>Декоративные элементы (${cfg.decors.length})</label>
+        <label>Декоративные элементы (${cfg.decors.length}, макс. ${MAX_DECOR_SIZE} px)</label>
         <div id="set-shelf-decors-list" class="mb-8">
           ${cfg.decors.map((d) => {
             const posLabel = d.position === 'left' ? 'слева'
@@ -3061,7 +3435,7 @@ export function renderShelvesSettingsMarkup(settings) {
             `;
           }).join('') || '<div class="text-small text-muted">Пока нет декоративных элементов на полках.</div>'}
         </div>
-        <button type="button" id="set-shelf-decor-add" class="btn-secondary">${icon('plus', 14)} Добавить декор (с выбором размера и полки)</button>
+        <button type="button" id="set-shelf-decor-add" class="btn-secondary">${icon('plus', 14)} Добавить декор (размер до ${MAX_DECOR_SIZE} px)</button>
       </div>
     </div>
   `;
@@ -3112,7 +3486,6 @@ export function bindShelvesSettingsEvents(root, books, collections, settings, ca
     update({ defaultPlaqueColor: e.target.value, defaultPlaqueTextColor: '' });
   });
 
-  // Загрузка фона (с выбором стартовой ориентации Портрет 9:16 или Альбом 16:9 и возможностью переключения внутри модалки)
   const bgInp = root.querySelector('#set-shelf-bg-file');
   let requestedBgOrientation = 'portrait';
   root.querySelector('#set-shelf-bg-upload')?.addEventListener('click', () => {
@@ -3150,7 +3523,6 @@ export function bindShelvesSettingsEvents(root, books, collections, settings, ca
     );
   });
 
-  // Загрузка и обрезка широкой цельной текстуры доски полки (8:1)
   const plankInp = root.querySelector('#set-shelf-plank-file');
   root.querySelector('#set-shelf-plank-upload')?.addEventListener('click', () => plankInp?.click());
   plankInp?.addEventListener('change', async () => {
@@ -3176,7 +3548,6 @@ export function bindShelvesSettingsEvents(root, books, collections, settings, ca
     showToast('✅ Цельная текстура полок применена', 'success');
   });
 
-  // Конструктор собственных гирлянд
   root.querySelector('#set-shelf-garland-create')?.addEventListener('click', () => {
     const cfg = getCfg();
     const shelves = buildShelvesData(books, collections, cfg);
@@ -3203,7 +3574,6 @@ export function bindShelvesSettingsEvents(root, books, collections, settings, ca
     });
   });
 
-  // Декоративные элементы: добавление, редактирование и удаление
   root.querySelector('#set-shelf-decor-add')?.addEventListener('click', () => {
     const cfg = getCfg();
     const shelves = buildShelvesData(books, collections, cfg);
