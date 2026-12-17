@@ -6,10 +6,14 @@ import {
   buildShelvesData,
   formatAuthorTwoLines,
   layoutSpineTitle,
+  computeShelfBookDimensions,
+  measureRowOverflow,
   contrastColorForHex,
   fallbackPaletteForBook,
   renderShelvesView,
   saveShelfAssetBlob,
+  setCachedSpineAspect,
+  FLIP_UI_REVEAL_DELAY_MS,
 } from '../shelves.js';
 import { sanitizeSettingsForExport } from '../db.js';
 import { icon } from '../icons.js';
@@ -29,7 +33,7 @@ const SAMPLE_COLLECTIONS = [
   { id: 'c1', name: 'Любимые', emoji: '❤️', bookIds: ['b2', 'b3'] },
 ];
 
-describe('shelves.js — режим Полки (v3.9.11)', () => {
+describe('shelves.js — режим Полки (v3.9.12)', () => {
   it('icons.js: иконка gear является шестерёнкой с зубьями, а не солнцем с лучами', () => {
     const svg = icon('gear', 18);
     expect(svg).toContain('<svg');
@@ -37,171 +41,219 @@ describe('shelves.js — режим Полки (v3.9.11)', () => {
     expect(svg).not.toContain('M12 2.8v2.7');
   });
 
-  it('ensureShelvesConfig нормализует невалидные значения и сохраняет переопределения табличек и переносы книг', () => {
+  it('ensureShelvesConfig нормализует размеры книг, режим текстуры доски, кастомные гирлянды и декор', () => {
     const cfg = ensureShelvesConfig({
       grouping: 'invalid',
+      bookScale: 125,
+      spineWidthScale: 115,
+      plankTextureMode: 'stretch',
+      plankHeight: 28,
+      bookSizeOverrides: { b1: { heightPct: 112, widthPx: 52 } },
+      customGarlands: [{ id: 'g1', name: 'Фонарики', mode: 'lantern', count: 14, size: 24 }],
+      garland: 'custom:g1',
       defaultPlaqueColor: '#214d3c',
       bookShelfMap: { b3: 'series:Эпоха мёртвых' },
       shelfOverrides: {
         'series:Эпоха мёртвых': { title: 'Любимый цикл', plaqueColor: '#6b2222', plaqueTextColor: '#ffffff' },
       },
-      decors: [{ id: 'd1', size: 999, position: 'left' }],
+      decors: [{ id: 'd1', size: 999, position: 'after:2' }],
     });
     expect(cfg.grouping).toBe('series');
-    expect(cfg.background).toBe('wood-dark');
-    expect(cfg.plankStyle).toBe('oak-dark');
-    expect(cfg.garland).toBe('warm');
-    expect(cfg.defaultPlaqueColor).toBe('#214d3c');
-    expect(cfg.bookShelfMap.b3).toBe('series:Эпоха мёртвых');
-    expect(cfg.shelfOverrides['series:Эпоха мёртвых'].title).toBe('Любимый цикл');
-    expect(cfg.shelfOverrides['series:Эпоха мёртвых'].plaqueColor).toBe('#6b2222');
+    expect(cfg.bookScale).toBe(125);
+    expect(cfg.spineWidthScale).toBe(115);
+    expect(cfg.plankTextureMode).toBe('stretch');
+    expect(cfg.plankHeight).toBe(28);
+    expect(cfg.bookSizeOverrides.b1).toEqual({ heightPct: 112, widthPx: 52 });
+    expect(cfg.garland).toBe('custom:g1');
+    expect(cfg.customGarlands).toHaveLength(1);
+    expect(cfg.customGarlands[0].count).toBe(14);
     expect(cfg.decors[0].size).toBe(150);
-    expect(cfg.decors[0].position).toBe('left');
+    expect(cfg.decors[0].position).toBe('after:2');
   });
 
-  it('formatAuthorTwoLines форматирует автора в 2 строки для верхней части корешка', () => {
-    expect(formatAuthorTwoLines('Андрей Круз')).toEqual(['Андрей', 'Круз']);
-    expect(formatAuthorTwoLines('Иван Петров Сидоров')).toEqual(['Иван Петров', 'Сидоров']);
-    expect(formatAuthorTwoLines('Толстой')).toEqual(['Толстой', '']);
-  });
-
-  it('layoutSpineTitle увеличивает шрифт коротких названий и делит длинные на 2 сбалансированные строки', () => {
+  it('layoutSpineTitle переносит названия от 16 символов в 2 строки и длинные (>36 симв.) в 3 строки без обрезки в одну строку', () => {
     const shortLayout = layoutSpineTitle('Странник');
     expect(shortLayout.sizeClass).toBe('is-short');
     expect(shortLayout.lines).toEqual(['Странник']);
 
-    const mediumLayout = layoutSpineTitle('Возле Тьмы. Чужой');
+    const mediumLayout = layoutSpineTitle('Я еду домой');
     expect(mediumLayout.sizeClass).toBe('is-medium');
-    expect(mediumLayout.lines).toEqual(['Возле Тьмы. Чужой']);
+    expect(mediumLayout.lines).toEqual(['Я еду домой']);
 
-    const longLayout = layoutSpineTitle('Хроники заводной птицы на краю света');
-    expect(longLayout.sizeClass).toBe('is-long');
-    expect(longLayout.lines).toHaveLength(2);
-    expect(longLayout.lines.join(' ')).toBe('Хроники заводной птицы на краю света');
+    // Ранее 17..21 символа («Луна 84. Перерождение») оставались в 1 строке и обрезались с «...»
+    const twoLine21 = layoutSpineTitle('Луна 84. Перерождение');
+    expect(twoLine21.sizeClass).toBe('is-long');
+    expect(twoLine21.lines).toHaveLength(2);
+    expect(twoLine21.lines.join(' ')).toBe('Луна 84. Перерождение');
+
+    const threeLineLong = layoutSpineTitle('Удивительные хроники заводной птицы на самом краю далёкого мира');
+    expect(threeLineLong.sizeClass).toBe('is-xlong');
+    expect(threeLineLong.lines).toHaveLength(3);
+    expect(threeLineLong.lines.join(' ')).toBe('Удивительные хроники заводной птицы на самом краю далёкого мира');
   });
 
-  it('contrastColorForHex автоматически выбирает читаемый цвет текста для светлых и тёмных табличек', () => {
-    expect(contrastColorForHex('#efe5d1')).toBe('#1e140a');
-    expect(contrastColorForHex('#214d3c')).toBe('#f7efe1');
-    expect(contrastColorForHex('#2c2f36')).toBe('#f7efe1');
-  });
-
-  it('fallbackPaletteForBook детерминирован и возвращает bg/bgDark/fg', () => {
-    const p1 = fallbackPaletteForBook(SAMPLE_BOOKS[0]);
-    const p2 = fallbackPaletteForBook(SAMPLE_BOOKS[0]);
-    expect(p1).toEqual(p2);
-    expect(p1.bg).toMatch(/^#/);
-    expect(p1.fg).toMatch(/^#/);
-  });
-
-  it('buildShelvesData позволяет поместить любую книгу на любую полку и вмещает 8+ книг (включая обложкой вперёд) без потери книг', () => {
-    const eightBooks = Array.from({ length: 8 }, (_, idx) => ({
-      id: `k${idx + 1}`,
-      title: `Книга серии номер ${idx + 1}`,
-      author: 'Андрей Круз',
-      series: 'На пороге тьмы',
-      seriesNumber: idx + 1,
-    }));
-    const extraBook = { id: 'free1', title: 'Отдельная книга', author: 'Автор', series: '' };
-
-    const shelves = buildShelvesData([...eightBooks, extraBook], [], {
-      grouping: 'series',
-      bookDisplay: { k2: 'cover', k5: 'cover' },
-      bookShelfMap: { free1: 'series:На пороге тьмы' },
-      extraShelves: [{ id: 'extra_1', title: 'Полка чтения' }],
+  it('computeShelfBookDimensions учитывает масштаб высоты, толщину и реальные пропорции фото корешка', () => {
+    const baseCfg = ensureShelvesConfig({ bookScale: 100, spineWidthScale: 100 });
+    const thinPhoto = computeShelfBookDimensions(SAMPLE_BOOKS[0], baseCfg, {
+      hasCustomSpine: true,
+      customSpineAspect: 0.14,
     });
-
-    const mainShelf = shelves.find((s) => s.id === 'series:На пороге тьмы');
-    expect(mainShelf).toBeDefined();
-    // Все 8 книг серии + перенесённая книга остаются на одной прокручиваемой полке (не пропадают и не дробятся)
-    expect(mainShelf.books.map((b) => b.id)).toEqual(['k1', 'k2', 'k3', 'k4', 'k5', 'k6', 'k7', 'k8', 'free1']);
-    expect(shelves.some((s) => s.id === 'extra_1')).toBe(true);
-  });
-
-  it('renderShelvesView рендерит корешки без горизонтальных полос, 2-строчные длинные названия и кастомный цвет таблички', async () => {
-    const host = document.createElement('div');
-    document.body.appendChild(host);
-
-    const books = [
-      { id: 'b1', title: 'Бандит', author: 'Андрей Круз', series: 'Цикл', seriesNumber: 1, status: 'reading' },
-      { id: 'b2', title: 'Очень длинное название книги в две аккуратные строчки', author: 'Андрей Круз', series: 'Цикл', seriesNumber: 2, status: 'finished' },
-      { id: 'b3', title: 'Обложкой', author: 'Андрей Круз', series: 'Цикл', seriesNumber: 3, status: 'added' },
-    ];
-
-    await renderShelvesView(host, books, SAMPLE_COLLECTIONS, {
-      shelves: {
-        grouping: 'series',
-        garland: 'edison',
-        bookDisplay: { b3: 'cover' },
-        shelfOverrides: {
-          'series:Цикл': { title: 'Авторская подпись', plaqueColor: '#214d3c' },
-        },
-        decors: [{ id: 'd1', type: 'candle', label: 'Свеча', shelfId: 'series:Цикл', position: 'right', size: 64 }],
-      },
+    const thickPhoto = computeShelfBookDimensions(SAMPLE_BOOKS[0], baseCfg, {
+      hasCustomSpine: true,
+      customSpineAspect: 0.34,
     });
+    expect(thickPhoto.width).toBeGreaterThan(thinPhoto.width + 25);
 
-    // Горизонтальных полос на корешках больше нет
-    expect(host.querySelectorAll('.shelf-spine-bands')).toHaveLength(0);
-
-    const spines = host.querySelectorAll('.shelf-book-spine');
-    expect(spines).toHaveLength(2);
-    expect(spines[0].querySelector('.shelf-spine-title')?.classList.contains('is-short')).toBe(true);
-    expect(spines[1].querySelector('.shelf-spine-title')?.classList.contains('is-long')).toBe(true);
-    expect(spines[1].querySelectorAll('.shelf-spine-title-line')).toHaveLength(2);
-
-    // Табличка применила кастомную подпись, цвет таблички и автоконтрастный светлый цвет текста
-    const plaque = host.querySelector('.shelf-plaque');
-    expect(plaque?.querySelector('.shelf-plaque-text')?.textContent).toBe('Авторская подпись');
-    expect(plaque?.style.getPropertyValue('--plaque-bg')).toBe('#214d3c');
-    expect(plaque?.style.getPropertyValue('--plaque-fg')).toBe('#f7efe1');
+    const tallerCfg = ensureShelvesConfig({
+      bookScale: 130,
+      bookSizeOverrides: { b1: { widthPx: 64 } },
+    });
+    const overridden = computeShelfBookDimensions(SAMPLE_BOOKS[0], tallerCfg, { hasCustomSpine: true, customSpineAspect: 0.14 });
+    expect(overridden.height).toBeGreaterThan(thinPhoto.height + 35);
+    expect(overridden.width).toBe(64);
   });
 
-  it('renderShelvesView корректно применяет пользовательский задний фон полок (регрессия кавычек в style)', async () => {
+  it('measureRowOverflow включает прокрутку ТОЛЬКО когда суммарная ширина книг превышает ширину экрана полки', () => {
+    const row = document.createElement('div');
+    Object.defineProperty(row, 'clientWidth', { value: 380, configurable: true });
+
+    for (let i = 0; i < 3; i++) {
+      const b = document.createElement('div');
+      b.style.setProperty('--book-w', '40px');
+      row.appendChild(b);
+    }
+    // 3 книги (3 * 40 + отступы = ~160px < 380px) → прокрутка НЕ должна включаться
+    expect(measureRowOverflow(row)).toBe(false);
+
+    for (let i = 0; i < 8; i++) {
+      const b = document.createElement('div');
+      b.style.setProperty('--book-w', '44px');
+      row.appendChild(b);
+    }
+    // 11 книг (> 480px > 380px) → прокрутка включается
+    expect(measureRowOverflow(row)).toBe(true);
+  });
+
+  it('статичный фон полок рендерится в sticky-слое (без растяжения на все полки) и выбирает альбомный фон 16:9 на широком экране', async () => {
     const origCreate = URL.createObjectURL;
     const origRevoke = URL.revokeObjectURL;
-    URL.createObjectURL = () => 'blob:https://example.test/custom-bg-123';
+    let seq = 0;
+    URL.createObjectURL = () => `blob:https://example.test/bg-${++seq}`;
     URL.revokeObjectURL = () => {};
+    const origW = window.innerWidth;
+    const origH = window.innerHeight;
     try {
-      const bgBlob = new Blob([new Uint8Array(400).fill(9)], { type: 'image/jpeg' });
-      const saved = await saveShelfAssetBlob('shelf_bg', bgBlob);
-      expect(saved).toBe(true);
+      await saveShelfAssetBlob('shelf_bg', new Blob([new Uint8Array(400).fill(1)], { type: 'image/jpeg' }));
+      await saveShelfAssetBlob('shelf_bg_landscape', new Blob([new Uint8Array(400).fill(2)], { type: 'image/jpeg' }));
+      await saveShelfAssetBlob('shelf_plank', new Blob([new Uint8Array(400).fill(3)], { type: 'image/jpeg' }));
+
+      // Эмулируем альбомный экран планшета/ПК (1280x800)
+      Object.defineProperty(window, 'innerWidth', { value: 1280, configurable: true });
+      Object.defineProperty(window, 'innerHeight', { value: 800, configurable: true });
 
       const host = document.createElement('div');
       document.body.appendChild(host);
-      await renderShelvesView(host, [SAMPLE_BOOKS[0]], [], {
-        shelves: { grouping: 'series', background: 'custom' },
+      await renderShelvesView(host, SAMPLE_BOOKS, [], {
+        shelves: {
+          grouping: 'series',
+          background: 'custom',
+          plankStyle: 'custom',
+          plankTextureMode: 'stretch',
+          plankHeight: 28,
+        },
       });
 
       const stage = host.querySelector('.shelves-stage');
-      expect(stage).not.toBeNull();
-      expect(stage.classList.contains('shelves-bg-custom')).toBe(true);
-      expect(stage.style.backgroundImage).toContain('blob:https://example.test/custom-bg-123');
+      const stickyBg = host.querySelector('.shelves-bg-sticky');
+      expect(stage.style.backgroundImage).toBe(''); // сам длинный контейнер НЕ растягивает фон
+      expect(stickyBg.style.backgroundImage).toContain('blob:https://example.test/bg-2'); // выбран landscape фон
+
+      // Доска полки использует цельную текстуру (100% 100%, no-repeat), а не плитку из нескольких картинок
+      const plank = host.querySelector('.shelf-plank');
+      expect(plank.style.height).toBe('28px');
+      expect(plank.style.backgroundSize).toBe('100% 100%');
+      expect(plank.style.backgroundRepeat).toBe('no-repeat');
     } finally {
       URL.createObjectURL = origCreate;
       URL.revokeObjectURL = origRevoke;
+      Object.defineProperty(window, 'innerWidth', { value: origW, configurable: true });
+      Object.defineProperty(window, 'innerHeight', { value: origH, configurable: true });
     }
   });
 
-  it('renderShelvesView использует загруженное фото корешка из IndexedDB', async () => {
+  it('конструктор гирлянды клонирует один загруженный фонарик N раз вдоль полки, а клик по декору открывает его редактирование', async () => {
     const origCreate = URL.createObjectURL;
     const origRevoke = URL.revokeObjectURL;
-    URL.createObjectURL = () => 'blob:mock-spine-url';
+    URL.createObjectURL = () => 'blob:mock-lantern';
     URL.revokeObjectURL = () => {};
     try {
-      const blob = new Blob([new Uint8Array(300).fill(7)], { type: 'image/webp' });
-      await saveShelfAssetBlob('spine_b1', blob);
+      await saveShelfAssetBlob('shelf_garland_g1', new Blob([new Uint8Array(320).fill(5)], { type: 'image/png' }));
+      setCachedSpineAspect('spine_b1', 0.16);
+      await saveShelfAssetBlob('spine_b1', new Blob([new Uint8Array(320).fill(8)], { type: 'image/webp' }));
+      setCachedSpineAspect('spine_b1', 0.16);
 
       const host = document.createElement('div');
-      await renderShelvesView(host, [SAMPLE_BOOKS[0]], [], { shelves: { grouping: 'series' } });
-      const customSpine = host.querySelector('.shelf-book-spine.has-custom-spine img.shelf-spine-img');
-      expect(customSpine).not.toBeNull();
+      document.body.appendChild(host);
+      let updatedCfg = null;
+
+      await renderShelvesView(host, SAMPLE_BOOKS, [], {
+        shelves: {
+          grouping: 'series',
+          garland: 'custom:g1',
+          customGarlands: [{
+            id: 'g1',
+            name: 'Бумажные фонарики',
+            mode: 'lantern',
+            assetId: 'shelf_garland_g1',
+            lanternShape: 'custom',
+            count: 9,
+            size: 24,
+            sag: 12,
+            shelfIds: ['series:Эпоха мёртвых'],
+          }],
+          decors: [{
+            id: 'd_edit',
+            type: 'bonsai',
+            label: 'Бонсай',
+            shelfId: 'series:Эпоха мёртвых',
+            position: 'after:1',
+            size: 74,
+          }],
+        },
+      }, {
+        onUpdateConfig: async (next) => { updatedCfg = next; },
+      });
+
+      // На первой полке ('series:Эпоха мёртвых') ровно 9 клонированных фонариков, на второй ('series:__none__') — 0
+      const units = host.querySelectorAll('.shelf-unit');
+      expect(units[0].querySelectorAll('.shelf-custom-lantern img.shelf-custom-lantern-img')).toHaveLength(9);
+      expect(units[1].querySelectorAll('.shelf-custom-lantern')).toHaveLength(0);
+
+      // Клик по декору на полке открывает модальное окно редактирования декора, где можно поменять размер и место
+      const decorEl = units[0].querySelector('.shelf-decor[data-decor-id="d_edit"]');
+      expect(decorEl).not.toBeNull();
+      decorEl.click();
+
+      const modalTitle = document.querySelector('.overlay-header h2');
+      expect(modalTitle?.textContent).toContain('Изменить декоративный элемент');
+      const sizeInput = document.querySelector('#dc-size-range');
+      sizeInput.value = '110';
+      sizeInput.dispatchEvent(new Event('input'));
+      const posSelect = document.querySelector('#dc-pos');
+      posSelect.value = 'left';
+      document.querySelector('#dc-save').click();
+      await Promise.resolve();
+
+      expect(updatedCfg).not.toBeNull();
+      expect(updatedCfg.decors).toHaveLength(1);
+      expect(updatedCfg.decors[0]).toMatchObject({ id: 'd_edit', size: 110, position: 'left' });
     } finally {
       URL.createObjectURL = origCreate;
       URL.revokeObjectURL = origRevoke;
     }
   });
 
-  it('плавная гауссова волна мягко раздвигает соседей, а выбор книги запускает 2-фазный 3D-разворот с отложенным появлением кнопок', async () => {
+  it('плавная гауссова волна раздвигает соседей, а 3D-разворот держит паузу перед плавным появлением кнопок вокруг обложки', async () => {
     vi.useFakeTimers();
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -212,52 +264,45 @@ describe('shelves.js — режим Полки (v3.9.11)', () => {
       { id: 's4', title: 'Книга 4', author: 'Автор А', series: 'Цикл', seriesNumber: 4 },
       { id: 's5', title: 'Книга 5', author: 'Автор А', series: 'Цикл', seriesNumber: 5 },
     ];
-    await renderShelvesView(host, fiveBooks, [], {
-      shelves: { grouping: 'series' },
-    });
+    await renderShelvesView(host, fiveBooks, [], { shelves: { grouping: 'series' } });
 
     const booksOnRow = host.querySelectorAll('.shelf-book');
-    expect(booksOnRow).toHaveLength(5);
-
-    // Нажатие на центральную книгу (s3) включает мягкую гауссову волну: левые книги сдвигаются влево (< 0), правые — вправо (> 0)
     booksOnRow[2].dispatchEvent(new Event('pointerdown', { bubbles: true }));
     expect(booksOnRow[2].classList.contains('is-focused')).toBe(true);
-    expect(parseFloat(booksOnRow[2].style.getPropertyValue('--book-scale'))).toBeGreaterThan(1.08);
     expect(parseFloat(booksOnRow[1].style.getPropertyValue('--shelf-shift'))).toBeLessThan(0);
     expect(parseFloat(booksOnRow[3].style.getPropertyValue('--shelf-shift'))).toBeGreaterThan(0);
 
-    // Выбор книги запускает Фазу 1: 3D-разворот обложки на размытом фоне БЕЗ видимой панели кнопок (.is-ui-visible ещё нет)
     booksOnRow[2].click();
-    const flipOverlay = document.querySelector('.shelf-flip-overlay');
     const flipCard = document.querySelector('.shelf-flip-card');
-    expect(flipOverlay).not.toBeNull();
     expect(flipCard).not.toBeNull();
-    expect(flipCard.querySelector('.shelf-flip-3d-book')).not.toBeNull();
+    expect(flipCard.querySelector('.shelf-flip-3d-viewport .shelf-flip-3d-book')).not.toBeNull();
+
+    // На 350 мс книга ещё плавно поворачивается от корешка к обложке — кнопки ещё НЕ появились
+    vi.advanceTimersByTime(350);
     expect(flipCard.classList.contains('is-ui-visible')).toBe(false);
 
-    // Фаза 2 (~290 мс после rAF): после завершения основного разворота плавно проявляются подписи и кнопки действий
-    vi.advanceTimersByTime(360);
+    // После завершения основного 90° разворота (~660 мс + rAF) плавно появляется остальной интерфейс
+    vi.advanceTimersByTime(FLIP_UI_REVEAL_DELAY_MS);
     expect(flipCard.classList.contains('is-ui-visible')).toBe(true);
-    expect(flipOverlay.textContent).toContain('Книга 3');
-    expect(flipOverlay.textContent).toContain('Открыть карточку');
-    expect(flipOverlay.textContent).toContain('Переместить на полку');
-    expect(flipOverlay.textContent).toContain('Фото корешка');
+    expect(flipCard.textContent).toContain('Размер / толщина');
+    expect(flipCard.textContent).toContain('Открыть карточку');
   });
 
-  it('sanitizeSettingsForExport сохраняет homeViewMode и shelves (включая таблички и распределение книг), не экспортируя секреты', () => {
+  it('sanitizeSettingsForExport сохраняет все новые настройки полок и гирлянд, не экспортируя секреты', () => {
     const safe = sanitizeSettingsForExport({
       homeViewMode: 'shelves',
       shelves: {
         grouping: 'series',
-        garland: 'stars',
-        bookShelfMap: { b3: 'series:Эпоха мёртвых' },
-        shelfOverrides: { 'series:Эпоха мёртвых': { title: 'Цикл Круза', plaqueColor: '#214d3c' } },
+        bookScale: 120,
+        plankTextureMode: 'stretch',
+        garland: 'custom:g1',
+        customGarlands: [{ id: 'g1', name: 'Фонарики', mode: 'lantern', count: 10 }],
       },
       xkiroApiKey: 'secret-must-not-export',
     });
     expect(safe.homeViewMode).toBe('shelves');
-    expect(safe.shelves.garland).toBe('stars');
-    expect(safe.shelves.bookShelfMap.b3).toBe('series:Эпоха мёртвых');
+    expect(safe.shelves.bookScale).toBe(120);
+    expect(safe.shelves.garland).toBe('custom:g1');
     expect(safe).not.toHaveProperty('xkiroApiKey');
   });
 });

@@ -9,6 +9,9 @@ import {
   mergeAiSettings,
   isAiConfigured,
   isAiModelConfigured,
+  onAiUsage,
+  accumulateAiUsage,
+  formatAiCostUsd,
   AI_TASK_IDS,
   AI_PROVIDER_DEFAULT_ENDPOINTS,
 } from '../ai.js';
@@ -248,7 +251,7 @@ describe('Per-task AI model, profile, and prompt routing', () => {
   });
 });
 
-import { openAiModelPickerModal, formatModelContext, formatModelPricing } from '../app.js';
+import { openAiModelPickerModal, formatModelContext, formatModelPricing, renderAiUsagePanelHtml } from '../app.js';
 
 describe('Model catalog metadata & picker modal', () => {
   it('OpenRouter listModels extracts contextLength and pricing per 1M tokens', async () => {
@@ -309,5 +312,51 @@ describe('Model catalog metadata & picker modal', () => {
     cards[0].click();
     expect(picked).toBe('deepseek/deepseek-chat:free');
     expect(document.body.contains(overlay)).toBe(false);
+  });
+});
+
+describe('AI API usage & USD cost accounting', () => {
+  it('tracks requests, prompt/completion tokens, and USD cost across providers and renders Settings usage panel', async () => {
+    const events = [];
+    const unsub = onAiUsage((ev) => events.push(ev));
+    try {
+      // 1) OpenRouter response returning explicit usage.cost
+      vi.stubGlobal('fetch', vi.fn(() => jsonResp({
+        choices: [{ message: { content: 'Ответ OpenRouter' } }],
+        usage: { prompt_tokens: 1200, completion_tokens: 300, total_tokens: 1500, cost: 0.00425 },
+      })));
+      const orClient = getAiClient({ provider: 'openrouter', apiKey: 'or-k', model: 'openai/gpt-4o-mini' });
+      await orClient.complete({ messages: [{ role: 'user', content: 'Тест' }] });
+
+      // 2) Gemini response with usageMetadata (cost calculated from model pricing)
+      vi.stubGlobal('fetch', vi.fn(() => jsonResp({
+        candidates: [{ content: { parts: [{ text: 'Ответ Gemini' }] } }],
+        usageMetadata: { promptTokenCount: 2000, candidatesTokenCount: 1000, totalTokenCount: 3000 },
+      })));
+      const gemClient = getAiClient({ provider: 'gemini', apiKey: 'g-k', model: 'gemini-2.5-flash' });
+      await gemClient.complete({ messages: [{ role: 'user', content: 'Тест 2' }] });
+
+      expect(events).toHaveLength(2);
+      expect(events[0]).toMatchObject({ provider: 'openrouter', promptTokens: 1200, completionTokens: 300, totalTokens: 1500, costUsd: 0.00425 });
+      expect(events[1].totalTokens).toBe(3000);
+      expect(events[1].costUsd).toBeGreaterThan(0);
+
+      let stats = {};
+      for (const ev of events) stats = accumulateAiUsage(stats, ev);
+
+      expect(stats.requests).toBe(2);
+      expect(stats.totalTokens).toBe(4500);
+      expect(stats.costUsd).toBeCloseTo(0.00425 + (2000 * 0.15 + 1000 * 0.6) / 1e6, 7);
+      expect(formatAiCostUsd(0)).toBe('$0.00');
+      expect(formatAiCostUsd(stats.costUsd)).toMatch(/^\$0\.005/);
+
+      const html = renderAiUsagePanelHtml(stats);
+      expect(html).toContain('Расход и статистика API');
+      expect(html).toContain('4');
+      expect(html).toContain('openai/gpt-4o-mini');
+      expect(html).toContain('gemini-2.5-flash');
+    } finally {
+      unsub();
+    }
   });
 });

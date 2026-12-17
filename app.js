@@ -105,6 +105,18 @@ const resolveAiTaskConfig = AiClient.resolveAiTaskConfig || ((settings, _taskId,
 const fetchPageViaWorker = AiClient.fetchPageViaWorker || (async () => {
   throw new AiApiError('AI-клиент устарел. Обновите приложение и повторите попытку.');
 });
+const onAiUsage = AiClient.onAiUsage || (() => () => {});
+const normalizeAiUsageStats = AiClient.normalizeAiUsageStats || ((raw) => ({
+  requests: Number(raw?.requests) || 0,
+  promptTokens: Number(raw?.promptTokens) || 0,
+  completionTokens: Number(raw?.completionTokens) || 0,
+  totalTokens: Number(raw?.totalTokens) || 0,
+  costUsd: Number(raw?.costUsd) || 0,
+  byModel: (raw?.byModel && typeof raw.byModel === 'object') ? raw.byModel : {},
+  updatedAt: raw?.updatedAt || '',
+}));
+const accumulateAiUsage = AiClient.accumulateAiUsage || ((prev) => normalizeAiUsageStats(prev));
+const formatAiCostUsd = AiClient.formatAiCostUsd || ((v) => '$' + (Number(v) || 0).toFixed(4));
 // 🔖 3.9.1 этап 5–6: клиентский extractor + AI-нормализация результата
 import { extractPage, PAGE_QUALITY_STATUSES } from './extract.js';
 import {
@@ -133,7 +145,7 @@ export { esc, showToast, trackOverlay, untrackOverlay, formatPrice, convertToDef
 // 🔖 3.8.8: экспорт для тестов (прозрачное AI-превью, заполнение, обложки)
 export { openAiDataPreview, fillFormFromAi, attachAiCover, AI_BOOK_FIELDS_SYSTEM };
 // 🔖 3.9.1 этап 7: AI-отзыв (структура + раздельное применение частей)
-export { AI_REVIEW_SYSTEM, openAiReviewWriter, AI_TASK_DEFINITIONS, openAiModelPickerModal, formatModelContext, formatModelPricing };
+export { AI_REVIEW_SYSTEM, openAiReviewWriter, AI_TASK_DEFINITIONS, openAiModelPickerModal, formatModelContext, formatModelPricing, renderAiUsagePanelHtml };
 
 // ═══════════════════════════════════════════════
 //  СОСТОЯНИЕ
@@ -160,6 +172,7 @@ const S = {
     ratesUpdated: '',
     homeViewMode: 'list',
     shelves: { ...DEFAULT_SHELVES_CONFIG },
+    aiUsage: { requests: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, costUsd: 0, byModel: {}, updatedAt: '' },
   },
   currentTab: 'books',
   bookFilter: 'all',
@@ -5343,6 +5356,71 @@ function openAiModelPickerModal({ models = [], currentModel = '', title = 'Ка�
   return overlay;
 }
 
+let _tagsDetailsOpen = false;
+
+function renderAiUsagePanelHtml(rawUsage) {
+  const usage = normalizeAiUsageStats(rawUsage);
+  const fmtInt = (n) => Math.round(Number(n) || 0).toLocaleString('ru-RU');
+  const modelEntries = Object.entries(usage.byModel || {})
+    .sort((a, b) => (b[1].costUsd - a[1].costUsd) || (b[1].requests - a[1].requests));
+  return `
+    <div class="ai-usage-card mt-12" id="set-ai-usage-panel">
+      <div class="ai-usage-head">
+        <span class="ai-usage-title">${icon('coin', 14)} Расход и статистика API</span>
+        ${usage.requests > 0 ? `<button type="button" id="set-ai-usage-reset" class="btn-secondary btn-small" style="width:auto;padding:3px 9px;font-size:.74rem">Сбросить</button>` : ''}
+      </div>
+      <div class="ai-usage-grid">
+        <div class="ai-usage-stat">
+          <div class="ai-usage-val" id="set-ai-usage-req">${fmtInt(usage.requests)}</div>
+          <div class="ai-usage-lbl">Запросов</div>
+        </div>
+        <div class="ai-usage-stat">
+          <div class="ai-usage-val" id="set-ai-usage-tok">${fmtInt(usage.totalTokens)}</div>
+          <div class="ai-usage-lbl">Токенов (${fmtInt(usage.promptTokens)} / ${fmtInt(usage.completionTokens)})</div>
+        </div>
+        <div class="ai-usage-stat">
+          <div class="ai-usage-val is-cost" id="set-ai-usage-cost">${esc(formatAiCostUsd(usage.costUsd))}</div>
+          <div class="ai-usage-lbl">Расход ($)</div>
+        </div>
+      </div>
+      ${modelEntries.length > 0 ? `
+        <details class="ai-usage-models mt-8">
+          <summary class="text-small text-muted" style="cursor:pointer">Детализация по моделям (${modelEntries.length})</summary>
+          <div class="ai-usage-models-list mt-8">
+            ${modelEntries.map(([mId, m]) => `
+              <div class="ai-usage-model-row">
+                <span class="ai-usage-model-name">${esc(mId)}</span>
+                <span class="ai-usage-model-meta">${fmtInt(m.requests)} запр. · ${fmtInt(m.totalTokens)} ток. · <strong>${esc(formatAiCostUsd(m.costUsd))}</strong></span>
+              </div>
+            `).join('')}
+          </div>
+        </details>
+      ` : '<div class="form-hint mt-4">Счётчик автоматически учитывает все запросы к ИИ, токены и стоимость в $.</div>'}
+    </div>
+  `;
+}
+
+// Подписка на все запросы ИИ для автоматического учёта запросов, токенов и расхода ($)
+onAiUsage((event) => {
+  S.settings.aiUsage = accumulateAiUsage(S.settings.aiUsage, event);
+  saveSettings(S.settings).catch(() => {});
+  const host = document.getElementById('set-ai-usage-host');
+  if (host) {
+    host.innerHTML = renderAiUsagePanelHtml(S.settings.aiUsage);
+    host.querySelector('#set-ai-usage-reset')?.addEventListener('click', handleResetAiUsage);
+  }
+});
+
+async function handleResetAiUsage() {
+  const ok = await showConfirm('Сбросить накопленную статистику запросов, токенов и расходов API?', { danger: true, okText: 'Сбросить' });
+  if (!ok) return;
+  S.settings.aiUsage = normalizeAiUsageStats({});
+  await saveAppSettings();
+  const host = document.getElementById('set-ai-usage-host');
+  if (host) host.innerHTML = renderAiUsagePanelHtml(S.settings.aiUsage);
+  showToast('↺ Статистика расходов API сброшена', 'info');
+}
+
 // ═══════════════════════════════════════════════
 //  НАСТРОЙКИ (🆕 площадка через attachCustomSelect)
 // ═══════════════════════════════════════════════
@@ -5388,20 +5466,26 @@ function renderSettingsTab() {
     </div>
     <div class="settings-section">
       <h3>${icon('tag', 15)} Теги и цвета</h3>
-      <div class="flex gap-8 mb-16">
+      <div class="flex gap-8 mb-12">
         <input type="text" id="set-tag-new" placeholder="Новый тег..." style="flex:1"/>
         <input type="color" id="set-tag-new-color" value="#e8a33d" style="width:44px;height:36px;padding:2px;border-radius:8px;cursor:pointer"/>
         <button id="set-tag-add" class="btn-secondary" style="width:auto;flex-shrink:0">＋</button>
       </div>
-      <div id="set-tags-list">
-        ${S.tags.map(t => `
-          <div class="flex items-center gap-8 mb-8">
-            <input type="color" data-tag-color="${esc(t.name)}" value="${sanitizeColor(t.color, '#e8a33d').replace('var(--accent)','#e8a33d')}" style="width:44px;height:36px;padding:2px;border-radius:8px;cursor:pointer"/>
-            <span class="flex-1 text-small">${esc(t.name)}</span>
-            <button data-tag-del="${esc(t.name)}" class="icon-btn" style="width:30px;height:30px;font-size:.8rem" aria-label="Удалить тег">${icon('trash', 13)}</button>
-          </div>
-        `).join('') || '<div class="text-small text-muted">Нет тегов. Добавьте первый выше или в форме книги.</div>'}
-      </div>
+      <details id="set-tags-details" class="ai-tasks-details tags-saved-details" ${_tagsDetailsOpen ? 'open' : ''}>
+        <summary>
+          Сохранённые теги и цвета
+          <span class="badge">${S.tags.length}</span>
+        </summary>
+        <div id="set-tags-list" class="mt-12">
+          ${S.tags.map(t => `
+            <div class="flex items-center gap-8 mb-8">
+              <input type="color" data-tag-color="${esc(t.name)}" value="${sanitizeColor(t.color, '#e8a33d').replace('var(--accent)','#e8a33d')}" style="width:44px;height:36px;padding:2px;border-radius:8px;cursor:pointer"/>
+              <span class="flex-1 text-small">${esc(t.name)}</span>
+              <button data-tag-del="${esc(t.name)}" class="icon-btn" style="width:30px;height:30px;font-size:.8rem" aria-label="Удалить тег">${icon('trash', 13)}</button>
+            </div>
+          `).join('') || '<div class="text-small text-muted">Нет тегов. Добавьте первый выше или в форме книги.</div>'}
+        </div>
+      </details>
     </div>
     <div class="settings-section">
       <h3>${icon('link', 15)} Microlink API <span class="badge">превью ссылок</span></h3>
@@ -5474,6 +5558,7 @@ function renderSettingsTab() {
         <button id="set-ai-clear" class="btn-secondary">Очистить ключ</button>
       </div>
       <span id="set-ai-status" class="status-text"></span>
+      <div id="set-ai-usage-host">${renderAiUsagePanelHtml(s.aiUsage)}</div>
 
       <details id="set-ai-tasks-details" class="ai-tasks-details mt-16">
         <summary>
@@ -5578,7 +5663,7 @@ function renderSettingsTab() {
     </div>
     <div class="settings-section">
       <h3>${icon('gear', 15)} О приложении</h3>
-      <p class="hint">Book Tracker Pro v3.9.11 · Трекер книг для бук-блогера · Работает оффлайн</p>
+      <p class="hint">Book Tracker Pro v3.9.12 · Трекер книг для бук-блогера · Работает оффлайн</p>
     </div>
   `;
 
@@ -5641,6 +5726,11 @@ function renderSettingsTab() {
       showToast('❌ Нет интернета', 'error');
     }
   });
+
+  mc.querySelector('#set-tags-details')?.addEventListener('toggle', function() {
+    _tagsDetailsOpen = this.open;
+  });
+  bind('#set-ai-usage-reset', handleResetAiUsage);
 
   bind('#set-tag-add', async () => {
     const name = mc.querySelector('#set-tag-new').value.trim();

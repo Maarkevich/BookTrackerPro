@@ -297,11 +297,157 @@ function parseModelPricing(model) {
   return { promptPer1M, completionPer1M };
 }
 
+const _knownModelPricing = new Map();
+const _usageListeners = new Set();
+
+const FALLBACK_MODEL_PRICING = [
+  { match: /:free$/i, promptPer1M: 0, completionPer1M: 0 },
+  { match: /gpt-4\.1-nano/i, promptPer1M: 0.1, completionPer1M: 0.4 },
+  { match: /gpt-4\.1-mini/i, promptPer1M: 0.4, completionPer1M: 1.6 },
+  { match: /gpt-4o-mini/i, promptPer1M: 0.15, completionPer1M: 0.6 },
+  { match: /gpt-4o/i, promptPer1M: 2.5, completionPer1M: 10 },
+  { match: /gemini-2\.5-flash-lite/i, promptPer1M: 0.1, completionPer1M: 0.4 },
+  { match: /gemini-2\.5-flash/i, promptPer1M: 0.15, completionPer1M: 0.6 },
+  { match: /gemini-2\.0-flash/i, promptPer1M: 0.1, completionPer1M: 0.4 },
+  { match: /gemini-2\.5-pro/i, promptPer1M: 1.25, completionPer1M: 10 },
+  { match: /claude-3[.-]5-haiku/i, promptPer1M: 0.8, completionPer1M: 4 },
+  { match: /claude-3[.-][57]-sonnet|claude-sonnet-4/i, promptPer1M: 3, completionPer1M: 15 },
+  { match: /deepseek-chat/i, promptPer1M: 0.27, completionPer1M: 1.1 },
+  { match: /deepseek-r1/i, promptPer1M: 0.55, completionPer1M: 2.19 },
+  { match: /perplexity\/sonar-pro/i, promptPer1M: 3, completionPer1M: 15 },
+  { match: /perplexity\/sonar|sonar/i, promptPer1M: 1, completionPer1M: 1 },
+  { match: /qwen.*7b|qwen.*8b|llama.*8b/i, promptPer1M: 0.06, completionPer1M: 0.12 },
+];
+
+export function onAiUsage(listener) {
+  if (typeof listener !== 'function') return () => {};
+  _usageListeners.add(listener);
+  return () => _usageListeners.delete(listener);
+}
+
+function lookupPricingForModel(provider, modelId) {
+  if (provider === 'ollama') return { promptPer1M: 0, completionPer1M: 0 };
+  const cleanId = String(modelId || '').trim();
+  if (!cleanId) return null;
+  if (_knownModelPricing.has(cleanId)) return _knownModelPricing.get(cleanId);
+  for (const rule of FALLBACK_MODEL_PRICING) {
+    if (rule.match.test(cleanId)) {
+      return { promptPer1M: rule.promptPer1M, completionPer1M: rule.completionPer1M };
+    }
+  }
+  return null;
+}
+
+function emitAiUsageFromResponse(provider, modelId, operation, json) {
+  const u = json?.usage || json?.usageMetadata || {};
+  const promptTokens = Math.max(0, Math.round(Number(u.prompt_tokens ?? u.input_tokens ?? u.promptTokenCount ?? 0) || 0));
+  const completionTokens = Math.max(0, Math.round(Number(u.completion_tokens ?? u.output_tokens ?? u.candidatesTokenCount ?? 0) || 0));
+  const totalTokens = Math.max(
+    promptTokens + completionTokens,
+    Math.round(Number(u.total_tokens ?? u.totalTokenCount ?? 0) || 0)
+  );
+  const rawCost = Number(u.cost ?? u.total_cost ?? json?.cost);
+  let costUsd = 0;
+  if (Number.isFinite(rawCost) && rawCost >= 0) {
+    costUsd = rawCost;
+  } else {
+    const pricing = lookupPricingForModel(provider, modelId);
+    if (pricing) {
+      costUsd = (
+        promptTokens * (Number(pricing.promptPer1M) || 0)
+        + completionTokens * (Number(pricing.completionPer1M) || 0)
+      ) / 1e6;
+    }
+  }
+  const event = {
+    provider: String(provider || 'unknown'),
+    model: String(modelId || ''),
+    operation: String(operation || 'chat'),
+    requests: 1,
+    promptTokens,
+    completionTokens,
+    totalTokens,
+    costUsd: Number.isFinite(costUsd) && costUsd >= 0 ? costUsd : 0,
+    timestamp: new Date().toISOString(),
+  };
+  for (const fn of _usageListeners) {
+    try { fn(event); } catch { /* ignore listener error */ }
+  }
+  return event;
+}
+
+export function normalizeAiUsageStats(raw) {
+  const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const byModel = {};
+  if (src.byModel && typeof src.byModel === 'object' && !Array.isArray(src.byModel)) {
+    for (const [k, v] of Object.entries(src.byModel)) {
+      if (!v || typeof v !== 'object') continue;
+      byModel[k] = {
+        requests: Math.max(0, Math.round(Number(v.requests) || 0)),
+        promptTokens: Math.max(0, Math.round(Number(v.promptTokens) || 0)),
+        completionTokens: Math.max(0, Math.round(Number(v.completionTokens) || 0)),
+        totalTokens: Math.max(0, Math.round(Number(v.totalTokens) || 0)),
+        costUsd: Math.max(0, Number(v.costUsd) || 0),
+      };
+    }
+  }
+  return {
+    requests: Math.max(0, Math.round(Number(src.requests) || 0)),
+    promptTokens: Math.max(0, Math.round(Number(src.promptTokens) || 0)),
+    completionTokens: Math.max(0, Math.round(Number(src.completionTokens) || 0)),
+    totalTokens: Math.max(0, Math.round(Number(src.totalTokens) || 0)),
+    costUsd: Math.max(0, Number(src.costUsd) || 0),
+    byModel,
+    updatedAt: typeof src.updatedAt === 'string' ? src.updatedAt : '',
+  };
+}
+
+export function accumulateAiUsage(prevStats, event) {
+  const base = normalizeAiUsageStats(prevStats);
+  if (!event || typeof event !== 'object') return base;
+  const reqInc = Math.max(1, Math.round(Number(event.requests) || 1));
+  const pInc = Math.max(0, Math.round(Number(event.promptTokens) || 0));
+  const cInc = Math.max(0, Math.round(Number(event.completionTokens) || 0));
+  const tInc = Math.max(pInc + cInc, Math.round(Number(event.totalTokens) || 0));
+  const costInc = Math.max(0, Number(event.costUsd) || 0);
+  const modelKey = String(event.model || event.provider || 'unknown');
+  const prevModel = base.byModel[modelKey] || { requests: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0, costUsd: 0 };
+  return {
+    requests: base.requests + reqInc,
+    promptTokens: base.promptTokens + pInc,
+    completionTokens: base.completionTokens + cInc,
+    totalTokens: base.totalTokens + tInc,
+    costUsd: Math.round((base.costUsd + costInc) * 1e8) / 1e8,
+    byModel: {
+      ...base.byModel,
+      [modelKey]: {
+        requests: prevModel.requests + reqInc,
+        promptTokens: prevModel.promptTokens + pInc,
+        completionTokens: prevModel.completionTokens + cInc,
+        totalTokens: prevModel.totalTokens + tInc,
+        costUsd: Math.round((prevModel.costUsd + costInc) * 1e8) / 1e8,
+      },
+    },
+    updatedAt: event.timestamp || new Date().toISOString(),
+  };
+}
+
+export function formatAiCostUsd(costUsd) {
+  const val = Math.max(0, Number(costUsd) || 0);
+  if (val === 0) return '$0.00';
+  if (val < 0.01) return '$' + val.toFixed(5).replace(/0+$/, '').replace(/\.$/, '.00');
+  if (val < 1) return '$' + val.toFixed(4);
+  return '$' + val.toFixed(2);
+}
+
 function attachModelMeta(item, rawModel) {
   const ctx = parseModelContext(rawModel);
   if (ctx > 0) item.contextLength = ctx;
   const pricing = parseModelPricing(rawModel);
-  if (pricing) item.pricing = pricing;
+  if (pricing) {
+    item.pricing = pricing;
+    if (item.id) _knownModelPricing.set(item.id, pricing);
+  }
   return item;
 }
 
@@ -423,6 +569,7 @@ function buildProviderChatRequest(provider, profile, {
     temperature,
     max_tokens: maxTokens,
   };
+  if (provider === 'openrouter') body.usage = { include: true };
   if (json) body.response_format = { type: 'json_object' };
   return { path: '/v1/chat/completions', body };
 }
@@ -781,6 +928,7 @@ export function getAiClient(profileOrSettings) {
         }
       }
       const text = normalizeProviderCompletionText(provider, response);
+      emitAiUsageFromResponse(provider, profile.model, 'chat', response);
       if (!text) {
         const reason = providerBlockedReason(provider, response);
         throw new AiProviderError(
@@ -814,9 +962,11 @@ export function getAiClient(profileOrSettings) {
             model: profile.model,
             messages,
             temperature: 0.1,
+            usage: { include: true },
             plugins: [{ id: 'web', max_results: maxResults }],
           },
         });
+        emitAiUsageFromResponse(provider, profile.model, 'search', response);
         return parseOpenRouterSearchResponse(response, maxResults);
       }
       return searchXkiro({ apiKey: profile.apiKey, query, maxResults, baseUrl: profile.endpoint });
@@ -895,6 +1045,7 @@ export async function chatXkiro({
   const jsonResp = await requestJson(`${normalizeBase(baseUrl)}/v1/chat/completions`, {
     method: 'POST', apiKey, body,
   });
+  emitAiUsageFromResponse('xkiro', model, 'chat', jsonResp);
   const content = jsonResp?.choices?.[0]?.message?.content;
   if (typeof content !== 'string' || content.length === 0) {
     throw new AiApiError('AI не вернул текст ответа.');
@@ -919,6 +1070,7 @@ export async function searchXkiro({ apiKey, query, maxResults = 5, baseUrl = AI_
     method: 'POST', apiKey,
     body: { model: AI_SEARCH_MODEL, query: String(query).trim(), max_results: maxResults },
   });
+  emitAiUsageFromResponse('xkiro', AI_SEARCH_MODEL, 'search', jsonResp);
   const raw = Array.isArray(jsonResp) ? jsonResp : (jsonResp?.results || jsonResp?.data || []);
   if (!Array.isArray(raw)) {
     throw new AiApiError('Сервис xKiro вернул неожиданный ответ при поиске.');
