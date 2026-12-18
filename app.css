@@ -2511,54 +2511,91 @@ details summary:hover { color: var(--accent); }
   box-shadow: 0 0 0 2px rgba(245, 166, 35, 0.45);
 }
 
-/* ── Гирлянды от края до края ── */
+/* ── Гирлянды от края до края (непрерывная нить 0..100%, огоньки строго на нити по касательной к верху огонька) ── */
 .shelf-garland {
   position: absolute;
   left: 0;
   right: 0;
-  top: 18px;
-  height: 34px;
+  top: calc(100% - 2px);
+  height: 38px;
   pointer-events: none;
   z-index: 2;
 }
 .shelf-garland-wire {
   width: 100%;
-  height: 28px;
+  height: 38px;
   display: block;
+  overflow: visible;
 }
 .shelf-bulb {
   position: absolute;
-  transform: translate(-50%, -50%);
+  transform: translate(-50%, 0);
+  transform-origin: 50% 0;
 }
 .shelf-bulb-warm {
-  width: 7px;
-  height: 7px;
+  width: 7.5px;
+  height: 7.5px;
   border-radius: 50%;
-  background: #ffe699;
-  box-shadow: 0 0 8px 3px rgba(255, 208, 96, 0.85);
+  background: radial-gradient(circle at 42% 36%, #fffdf0 0%, #ffe599 55%, #f5b342 100%);
+  box-shadow: 0 2px 9px 3px rgba(255, 208, 96, 0.85);
+}
+.shelf-bulb-warm::before,
+.shelf-bulb-ivy::before {
+  content: "";
+  position: absolute;
+  top: -1.5px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 3px;
+  height: 2px;
+  border-radius: 1px;
+  background: #5c452b;
 }
 .shelf-bulb-edison {
   width: 9px;
-  height: 13px;
-  border-radius: 45% 45% 50% 50%;
-  background: radial-gradient(circle at 50% 45%, #fff5c0, #f5a623);
-  box-shadow: 0 0 12px 4px rgba(245, 166, 35, 0.7);
+  height: 14px;
+  margin-top: 2px;
+  border-radius: 44% 44% 52% 52%;
+  background: radial-gradient(circle at 50% 48%, #fff8cf 0%, #ffd269 48%, rgba(245, 166, 35, 0.82) 100%);
+  box-shadow: 0 3px 12px 4px rgba(245, 166, 35, 0.72);
+}
+.shelf-bulb-edison::before {
+  content: "";
+  position: absolute;
+  top: -2.5px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 4.5px;
+  height: 3px;
+  border-radius: 1px 1px 0 0;
+  background: linear-gradient(90deg, #4b3720, #9c794a, #4b3720);
 }
 .shelf-bulb-ivy {
-  width: 8px;
-  height: 8px;
+  width: 7.5px;
+  height: 7.5px;
   border-radius: 50%;
-  background: #ffd97d;
-  box-shadow: 0 0 8px 2px rgba(255, 217, 125, 0.75), -5px -2px 0 1px #3a6b35, 5px -2px 0 1px #4c8444;
+  background: radial-gradient(circle at 42% 36%, #fffef2, #ffd97d);
+  box-shadow: 0 2px 8px 2.5px rgba(255, 217, 125, 0.8);
+}
+.shelf-ivy-leaf {
+  position: absolute;
+  width: 8px;
+  height: 4.5px;
+  border-radius: 80% 15% 80% 15%;
+  background: linear-gradient(135deg, #5d994b, #36622b);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+  transform: translate(-50%, -50%) rotate(var(--leaf-rot, 22deg));
 }
 .shelf-bulb-star {
-  color: #ffe399;
+  color: #ffe6a3;
   font-size: 11px;
-  text-shadow: 0 0 8px rgba(255, 215, 110, 0.9);
+  line-height: 1;
+  margin-top: -1.5px;
+  text-shadow: 0 1px 8px rgba(255, 215, 110, 0.92);
 }
 .shelf-custom-lantern {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
 }
 .shelf-custom-lantern-img {
@@ -2585,7 +2622,7 @@ details summary:hover { color: var(--accent); }
   color: var(--accent);
 }
 
-/* ── Корешки книг (минимальные боковые поля, адаптивный многострочный автор) ── */
+/* ── Корешки книг + вертикальная перспектива верхнего среза от низа к верху экрана (--view-above: 0..1) ── */
 .shelf-book {
   position: relative;
   flex-shrink: 0;
@@ -2596,7 +2633,7 @@ details summary:hover { color: var(--accent); }
   will-change: transform;
   transform-origin: bottom center;
   transform: translate3d(var(--shelf-shift, 0px), var(--book-lift, 0px), 0) scale(var(--book-scale, 1));
-  transition: transform .28s cubic-bezier(.22, 1, .36, 1), box-shadow .24s ease, opacity .14s ease;
+  transition: transform .28s cubic-bezier(.22, 1, .36, 1), box-shadow .24s ease;
 }
 .shelf-book.is-flying-away {
   opacity: 0 !important;
@@ -2609,7 +2646,59 @@ details summary:hover { color: var(--accent); }
   z-index: 6;
   box-shadow: 0 14px 26px rgba(0, 0, 0, 0.76);
 }
+
+/* Верхний срез книги на полке: виден внизу экрана (взгляд чуть сверху) и плавно исчезает к верху экрана */
+.shelf-book-top-edge {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% - 1.5px);
+  height: 14px;
+  pointer-events: none;
+  z-index: 0;
+  transform-origin: bottom center;
+  transform: scaleY(var(--view-above, 0));
+  opacity: min(1, calc(var(--view-above, 0) * 2.4));
+  will-change: transform, opacity;
+  clip-path: polygon(2px 0%, calc(100% - 2px) 0%, 100% 100%, 0% 100%);
+  border-left: 2.2px solid var(--spine-bg-dark, #2e1b12);
+  border-right: 2.2px solid var(--spine-bg-dark, #2e1b12);
+  border-top: 1px solid rgba(0, 0, 0, 0.48);
+  border-radius: 2px 2px 0 0;
+  background-color: var(--edge-color, #ebe1cf);
+  background-image:
+    linear-gradient(180deg, rgba(0, 0, 0, 0.44) 0%, rgba(0, 0, 0, 0.12) 42%, rgba(255, 255, 255, 0.14) 84%, rgba(0, 0, 0, 0.30) 100%),
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.14) 0px 1px, rgba(255, 255, 255, 0.09) 1px 2.2px);
+}
+.shelf-book-top-edge::after {
+  content: "";
+  position: absolute;
+  left: 1px;
+  right: 1px;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: linear-gradient(90deg, rgba(0, 0, 0, 0.35), rgba(255, 255, 255, 0.22), rgba(0, 0, 0, 0.35));
+}
+.shelf-book-top-edge.is-face-edge {
+  height: 10px;
+  clip-path: polygon(4px 0%, calc(100% - 4px) 0%, 100% 100%, 0% 100%);
+  border-left: 1.5px solid var(--spine-bg-dark, #2e1b12);
+  border-right: 1.5px solid rgba(0, 0, 0, 0.38);
+  background-image:
+    linear-gradient(180deg, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0.08) 55%, rgba(0, 0, 0, 0.24) 100%),
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.13) 0px 1px, rgba(255, 255, 255, 0.09) 1px 2.1px);
+}
+
 .shelf-book-spine {
+  border-radius: 3.5px 3.5px 1.5px 1.5px;
+  overflow: visible;
+}
+.shelf-spine-body {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
   border-radius: 3.5px 3.5px 1.5px 1.5px;
   background: linear-gradient(90deg,
     var(--spine-bg-dark, #382218) 0%,
@@ -2622,15 +2711,16 @@ details summary:hover { color: var(--accent); }
   align-items: center;
   justify-content: space-between;
   padding: 5px 1px 4px;
-  box-shadow: inset 1px 0 1px rgba(255,255,255,0.17), inset -1px 0 1.5px rgba(0,0,0,0.48), 1px 0 4px rgba(0,0,0,0.4);
+  box-shadow: inset 1px 0 1px rgba(255,255,255,0.17), inset -1px 0 1.5px rgba(0,0,0,0.48), inset 0 1px 1px rgba(255,255,255,0.14), 1px 0 4px rgba(0,0,0,0.4);
   overflow: hidden;
 }
-.shelf-book-spine.has-custom-spine {
+.shelf-book-spine.has-custom-spine .shelf-spine-body,
+.shelf-spine-body.has-custom-spine {
   padding: 0 !important;
   background: transparent !important;
   box-shadow: 1px 0 5px rgba(0, 0, 0, 0.52);
 }
-.shelf-book-spine.has-custom-spine::after {
+.shelf-spine-body.has-custom-spine::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -2716,6 +2806,14 @@ details summary:hover { color: var(--accent); }
 }
 .shelf-book-face {
   border-radius: 4px;
+  overflow: visible;
+}
+.shelf-face-body {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  border-radius: 4px;
   overflow: hidden;
   box-shadow: 0 6px 14px rgba(0, 0, 0, 0.65);
 }
@@ -2733,7 +2831,7 @@ details summary:hover { color: var(--accent); }
   height: 14px;
   background: #b83227;
   clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 72%, 0 100%);
-  z-index: 2;
+  z-index: 3;
   box-shadow: 0 2px 4px rgba(0,0,0,0.5);
 }
 
@@ -2760,12 +2858,12 @@ details summary:hover { color: var(--accent); }
   display: block;
 }
 
-/* ── Анатомическая 3D-книга: скруглённый переплёт, видимый срез страниц и обратный вылет на полку ── */
+/* ── Бесшовная 2-точечная 3D-анимация книги (без промежуточных пауз, рывков и зависания у полки) ── */
 .shelf-flip-overlay {
   background: rgba(12, 8, 5, 0.66);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
-  transition: background-color .56s ease, backdrop-filter .56s ease, -webkit-backdrop-filter .56s ease;
+  transition: background-color .52s ease, backdrop-filter .52s ease, -webkit-backdrop-filter .52s ease;
 }
 .shelf-flip-overlay.is-backdrop-entering,
 .shelf-flip-overlay.is-backdrop-leaving {
@@ -2792,7 +2890,7 @@ details summary:hover { color: var(--accent); }
   align-items: center;
   gap: 12px;
   box-shadow: none;
-  transition: background-color .48s ease, border-color .48s ease, box-shadow .48s ease;
+  transition: background-color .42s ease, border-color .42s ease, box-shadow .42s ease;
 }
 .shelf-flip-card.is-ui-visible {
   background: var(--bg-card);
@@ -2800,86 +2898,110 @@ details summary:hover { color: var(--accent); }
   box-shadow: 0 24px 52px rgba(0, 0, 0, 0.8);
 }
 .shelf-flip-3d-viewport {
-  perspective: 960px;
   display: flex;
   justify-content: center;
   align-items: center;
   width: 100%;
   padding: 8px 0 12px;
 }
+.shelf-flip-3d-carrier {
+  position: relative;
+  width: 216px;
+  height: 324px;
+  perspective: 1100px;
+  transform: translate3d(0px, 0px, 0px) scale(1, 1);
+  will-change: transform;
+}
 .shelf-flip-3d-book {
   position: relative;
   width: 216px;
   height: 324px;
   transform-style: preserve-3d;
-  transform: translate3d(0, 0, 0) scale(1) rotateY(-12deg) rotateX(7deg);
+  transform: translateZ(0px) rotateY(-12deg) rotateX(7deg);
   will-change: transform;
 }
 
-/* Вылет с полки для книги КОРЕШКОМ ВПЕРЁД (с длинной фазой показа корешка 0..38%) */
-@keyframes bookFlyOutFromSpine {
+/* Носитель позиции и масштаба: чистые 2 ключевых кадра (0% → 100%) без промежуточных остановок */
+@keyframes carrierFlyOut {
   0% {
-    transform: translate3d(var(--flight-dx, 0px), var(--flight-dy, 34px), -44px) scale(var(--flight-sc, .52)) rotateY(89.5deg) rotateX(1deg);
-  }
-  38% {
-    transform: translate3d(calc(var(--flight-dx, 0px) * .28), calc(var(--flight-dy, 34px) * .28), 16px) scale(calc(var(--flight-sc, .52) + (1 - var(--flight-sc, .52)) * .52)) rotateY(76deg) rotateX(6deg);
-  }
-  75% {
-    transform: translate3d(0px, -4px, 20px) scale(1.02) rotateY(15deg) rotateX(8.5deg);
+    transform: translate3d(var(--flight-dx, 0px), var(--flight-dy, 34px), 0px) scale(var(--flight-sc-x, .52), var(--flight-sc-y, .52));
   }
   100% {
-    transform: translate3d(0px, 0px, 0px) scale(1) rotateY(-12deg) rotateX(7deg);
+    transform: translate3d(0px, 0px, 0px) scale(1, 1);
+  }
+}
+@keyframes carrierFlyBack {
+  0% {
+    transform: translate3d(0px, 0px, 0px) scale(1, 1);
+  }
+  100% {
+    transform: translate3d(var(--flight-dx, 0px), var(--flight-dy, 34px), 0px) scale(var(--flight-sc-x, .52), var(--flight-sc-y, .52));
   }
 }
 
-/* Обратный улёт на полку КОРЕШКОМ ВПЕРЁД */
-@keyframes bookFlyBackToSpine {
+/* 3D-поворот книги КОРЕШКОМ ВПЕРЁД: чистые 2 ключевых кадра (0% → 100%), фаза показа корешка через S-кривую Безье */
+@keyframes bookRotateOutFromSpine {
   0% {
-    transform: translate3d(0px, 0px, 0px) scale(1) rotateY(-12deg) rotateX(7deg);
-  }
-  36% {
-    transform: translate3d(calc(var(--flight-dx, 0px) * .24), calc(var(--flight-dy, 34px) * .24), 16px) scale(.86) rotateY(54deg) rotateX(6deg);
-  }
-  72% {
-    transform: translate3d(calc(var(--flight-dx, 0px) * .72), calc(var(--flight-dy, 34px) * .72), -12px) scale(calc(var(--flight-sc, .52) + .11)) rotateY(84deg) rotateX(2.5deg);
+    transform: translateZ(-108px) rotateY(90deg) rotateX(var(--origin-rot-x, 0deg));
   }
   100% {
-    transform: translate3d(var(--flight-dx, 0px), var(--flight-dy, 34px), -44px) scale(var(--flight-sc, .52)) rotateY(89.5deg) rotateX(1deg);
+    transform: translateZ(0px) rotateY(-12deg) rotateX(7deg);
+  }
+}
+@keyframes bookRotateBackToSpine {
+  0% {
+    transform: translateZ(0px) rotateY(-12deg) rotateX(7deg);
+  }
+  100% {
+    transform: translateZ(-108px) rotateY(90deg) rotateX(var(--origin-rot-x, 0deg));
   }
 }
 
-/* Вылет и обратный улёт БЕЗ ПОВОРОТА для книги ОБЛОЖКОЙ ВПЕРЁД */
-@keyframes bookFlyOutFace {
+/* 3D-наклон БЕЗ ПОВОРОТА на 90° для книги ОБЛОЖКОЙ ВПЕРЁД */
+@keyframes bookRotateOutFace {
   0% {
-    transform: translate3d(var(--flight-dx, 0px), var(--flight-dy, 34px), -20px) scale(var(--flight-sc, .52)) rotateY(0deg) rotateX(0deg);
+    transform: translateZ(0px) rotateY(0deg) rotateX(var(--origin-rot-x, 0deg));
   }
   100% {
-    transform: translate3d(0px, 0px, 0px) scale(1) rotateY(-10deg) rotateX(6.5deg);
+    transform: translateZ(0px) rotateY(-10deg) rotateX(6.5deg);
   }
 }
-@keyframes bookFlyBackFace {
+@keyframes bookRotateBackFace {
   0% {
-    transform: translate3d(0px, 0px, 0px) scale(1) rotateY(-10deg) rotateX(6.5deg);
+    transform: translateZ(0px) rotateY(-10deg) rotateX(6.5deg);
   }
   100% {
-    transform: translate3d(var(--flight-dx, 0px), var(--flight-dy, 34px), -20px) scale(var(--flight-sc, .52)) rotateY(0deg) rotateX(0deg);
+    transform: translateZ(0px) rotateY(0deg) rotateX(var(--origin-rot-x, 0deg));
   }
 }
 
+.shelf-flip-card.is-spine-mode.is-entering-flight .shelf-flip-3d-carrier {
+  animation: carrierFlyOut .86s cubic-bezier(.22, 1, .36, 1) both;
+}
 .shelf-flip-card.is-spine-mode.is-entering-flight .shelf-flip-3d-book {
-  animation: bookFlyOutFromSpine 1.06s cubic-bezier(.22, .68, .24, 1) both;
+  animation: bookRotateOutFromSpine .86s cubic-bezier(.54, .02, .26, 1) both;
+}
+.shelf-flip-card.is-spine-mode.is-closing-flight .shelf-flip-3d-carrier {
+  animation: carrierFlyBack .68s cubic-bezier(.42, 0, .56, .98) both;
 }
 .shelf-flip-card.is-spine-mode.is-closing-flight .shelf-flip-3d-book {
-  animation: bookFlyBackToSpine .82s cubic-bezier(.32, 0, .22, 1) both;
+  animation: bookRotateBackToSpine .68s cubic-bezier(.36, 0, .50, .98) both;
 }
+
 .shelf-flip-card.is-faceout-mode .shelf-flip-3d-book {
-  transform: translate3d(0, 0, 0) scale(1) rotateY(-10deg) rotateX(6.5deg);
+  transform: translateZ(0px) rotateY(-10deg) rotateX(6.5deg);
+}
+.shelf-flip-card.is-faceout-mode.is-entering-flight .shelf-flip-3d-carrier {
+  animation: carrierFlyOut .64s cubic-bezier(.22, .80, .26, 1) both;
 }
 .shelf-flip-card.is-faceout-mode.is-entering-flight .shelf-flip-3d-book {
-  animation: bookFlyOutFace .72s cubic-bezier(.22, .74, .26, 1) both;
+  animation: bookRotateOutFace .64s cubic-bezier(.22, .80, .26, 1) both;
+}
+.shelf-flip-card.is-faceout-mode.is-closing-flight .shelf-flip-3d-carrier {
+  animation: carrierFlyBack .56s cubic-bezier(.42, 0, .56, .98) both;
 }
 .shelf-flip-card.is-faceout-mode.is-closing-flight .shelf-flip-3d-book {
-  animation: bookFlyBackFace .64s cubic-bezier(.32, 0, .22, 1) both;
+  animation: bookRotateBackFace .56s cubic-bezier(.42, 0, .56, .98) both;
 }
 
 /* 1) Передняя обложка с переплётным жёлобом */

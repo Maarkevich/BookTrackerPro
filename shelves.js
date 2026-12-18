@@ -1,15 +1,11 @@
 // 📦 BookTrackerPro — shelves.js
-// 🔖 v3.9.13 | 2026-12-17
+// 🔖 v3.9.14 | 2026-12-18
 // 📝 Режим «Полки» для главного экрана:
 //    — Полки и статичный задний фон от края до края экрана (full-bleed без рамки отдельного окна)
-//    — Полный запас высоты над корешками (68px): увеличенная книга при проведении пальцем не обрезается по границе
-//    — Книги стоят плотно друг к другу (1px), уменьшены боковые поля у названий на корешке (2-строчные книги не раздуваются)
-//    — Адаптивное имя автора на корешке (2 слова → 2 строки с автоподбором шрифта без обрезки; 3+ слов / несколько авторов → 3–4 строки)
-//    — Свободная расстановка книг в любом месте неполной полки (интерактивный режим «↔ Расставить» + выравнивание полки)
-//    — Увеличен максимальный размер декора до 280 px
-//    — Анатомическая 3D-книга: 100% идентичный корешок в начале полёта, увеличенная фаза показа корешка, скруглённый переплётный шарнир,
-//      объёмный блок страниц под корешком и обложкой с выбором цвета среза (подарочный/цветной обрез)
-//    — Обратная анимация закрытия (интерфейс исчезает → книга улетает обратно на полку корешком вперёд; для книг обложкой вперёд — вылет и возврат без поворота)
+//    — Непрерывная нить предустановленных и собственных гирлянд по всей длине полки с креплением огоньков строго на нити (по касательной к верху огонька)
+//    — Вертикальная перспектива книг при прокрутке экрана: внизу экрана взгляд немного сверху (виден корешок + верхний срез страниц), вверху экрана — прямой взгляд только на корешок
+//    — Плавный бесшовный 2-точечный 3D-вылет и возврат книг на полку (разделённые носитель позиции и 3D-поворот без пауз, рывков и зависания у полки)
+//    — Полный запас высоты над корешками (68px), плотный шаг книг (1px), адаптивное имя автора, свободная расстановка книг и декор до 280 px
 // ─────────────────────────────────────────────
 import { loadCovers, saveCover, deleteCover, BOOK_STATUSES } from './db.js';
 import { getSeriesList } from './series.js';
@@ -82,7 +78,7 @@ export const SHELF_DECORS = [
 
 export const MAX_DECOR_SIZE = 280;
 export const FLIP_UI_REVEAL_DELAY_MS = 860;
-export const FLIP_CLOSE_DURATION_MS = 840;
+export const FLIP_CLOSE_DURATION_MS = 680;
 
 let _arrangeMode = false;
 export function isShelfArrangeMode() { return _arrangeMode; }
@@ -878,57 +874,114 @@ export function renderCustomGarlandHtml(cg, assets, shelfId = '') {
   const count = Math.max(3, Math.min(28, Number(cg.count) || 12));
   const sag = Math.max(0, Math.min(28, Number(cg.sag) ?? 10));
   const size = Math.max(10, Math.min(76, Number(cg.size) || 22));
+  const wireH = Math.max(38, Math.round(sag + size + 14));
+  const archCount = Math.max(2, Math.min(6, Math.round(count / 4) || 3));
+  const archSpan = 1000 / archCount;
+  const yPin = 2.5;
   const glowCss = cg.glow
     ? (assetUrl
       ? `filter:drop-shadow(0 0 ${Math.max(4, Math.round(size * 0.32))}px ${cg.glowColor || '#ffd060'});`
       : `box-shadow:0 0 ${Math.max(6, Math.round(size * 0.45))}px 2px ${cg.glowColor || '#ffd060'};`)
     : '';
 
-  const points = [];
   const clones = [];
   for (let i = 0; i < count; i++) {
-    const t = count === 1 ? 0.5 : i / (count - 1);
-    const xPct = 2.5 + t * 95;
-    const archPhase = (t * 3) % 1;
-    const yPx = 4 + Math.sin(archPhase * Math.PI) * sag;
-    points.push({ x: xPct * 10, y: yPx });
+    const t = count === 1 ? 0.5 : (0.04 + (i / (count - 1)) * 0.92);
+    const xSvg = t * 1000;
+    const xPct = t * 100;
+    const archIdx = Math.min(archCount - 1, Math.floor(xSvg / archSpan));
+    const u = (xSvg - archIdx * archSpan) / archSpan;
+    // Точная Y-координата квадратичной кривой Безье нити в точке xSvg
+    const yWire = yPin + 4 * u * (1 - u) * sag;
 
     const inner = (assetUrl && cg.lanternShape === 'custom')
       ? `<img class="shelf-custom-lantern-img" src="${escAttr(assetUrl)}" alt="" style="height:${size}px;width:auto;${glowCss}"/>`
       : renderBuiltInLanternShapeHtml(cg.lanternShape, size, cg.lanternColor, glowCss);
 
     clones.push(`
-      <span class="shelf-bulb shelf-custom-lantern" style="left:${xPct.toFixed(2)}%;top:${(yPx + size * 0.35).toFixed(1)}px">
+      <span class="shelf-bulb shelf-custom-lantern" style="left:${xPct.toFixed(2)}%;top:${yWire.toFixed(2)}px">
         ${inner}
       </span>
     `);
   }
 
   let wireSvg = '';
-  if (cg.showWire && points.length >= 2) {
-    let d = `M0,3 L${points[0].x.toFixed(1)},${points[0].y.toFixed(1)}`;
-    for (let i = 1; i < points.length; i++) {
-      const prev = points[i - 1];
-      const cur = points[i];
-      const cx = ((prev.x + cur.x) / 2).toFixed(1);
-      const cy = (Math.max(prev.y, cur.y) + sag * 0.22).toFixed(1);
-      d += ` Q${cx},${cy} ${cur.x.toFixed(1)},${cur.y.toFixed(1)}`;
+  if (cg.showWire) {
+    let d = `M0,${yPin.toFixed(1)}`;
+    for (let k = 0; k < archCount; k++) {
+      const x0 = k * archSpan;
+      const x1 = (k + 1) * archSpan;
+      const xc = (x0 + x1) / 2;
+      const yc = yPin + 2 * sag;
+      d += ` Q${xc.toFixed(1)},${yc.toFixed(1)} ${x1.toFixed(1)},${yPin.toFixed(1)}`;
     }
-    d += ' L1000,3';
+    const wireCol = escAttr(cg.wireColor || '#b9935e');
     wireSvg = `
-      <svg class="shelf-garland-wire" viewBox="0 0 1000 44" preserveAspectRatio="none" style="height:40px">
-        <path d="${d}" fill="none" stroke="${escAttr(cg.wireColor || '#1c140e')}" stroke-opacity="0.82" stroke-width="2.2"/>
+      <svg class="shelf-garland-wire" viewBox="0 0 1000 ${wireH}" preserveAspectRatio="none" style="height:${wireH}px">
+        <path d="${d}" fill="none" stroke="rgba(10,6,3,0.72)" stroke-width="2.6" vector-effect="non-scaling-stroke"/>
+        <path d="${d}" fill="none" stroke="${wireCol}" stroke-opacity="0.9" stroke-width="1.5" vector-effect="non-scaling-stroke"/>
       </svg>
     `;
   }
 
   return `
     <div class="shelf-garland shelf-garland-custom-lanterns" data-garland-id="${escAttr(cg.id)}"
-         style="top:${topPx}px;height:${Math.max(36, sag + size + 12)}px" aria-hidden="true">
+         style="top:${topPx}px;height:${wireH}px" aria-hidden="true">
       ${wireSvg}
       ${clones.join('')}
     </div>
   `;
+}
+
+/**
+ * Рассчитывает непрерывную геометрию предустановленной гирлянды (0..1000 по ширине, 1:1 по высоте в px):
+ * — явные квадратичные дуги Q вниз (без команды T, которая отражала контрольную точку вверх за пределы viewBox);
+ * — каждый огонёк располагается строго на нити (yWire === B(u).y), крепясь по касательной своей верхней точкой.
+ */
+export function computeGarlandLayout(garlandId) {
+  const viewH = 38;
+  const archCount = 4;
+  const archSpan = 1000 / archCount; // 250 единиц на дугу (0..250..500..750..1000)
+  const yPin = 2.5;
+  const sag = garlandId === 'edison' ? 9.0 : 11.0;
+
+  let pathD = `M0,${yPin.toFixed(1)}`;
+  for (let k = 0; k < archCount; k++) {
+    const x0 = k * archSpan;
+    const x1 = (k + 1) * archSpan;
+    const xc = (x0 + x1) / 2;
+    const yc = yPin + 2 * sag;
+    pathD += ` Q${xc.toFixed(1)},${yc.toFixed(1)} ${x1.toFixed(1)},${yPin.toFixed(1)}`;
+  }
+
+  // Симметричные позиции огоньков вдоль каждой дуги нити
+  const localSlots = garlandId === 'edison'
+    ? [0.18, 0.50, 0.82]
+    : [0.13, 0.38, 0.62, 0.87];
+
+  const bulbs = [];
+  const leaves = [];
+  for (let k = 0; k < archCount; k++) {
+    for (const u of localSlots) {
+      const xSvg = k * archSpan + u * archSpan;
+      const xPct = xSvg / 10;
+      const yWire = yPin + 4 * u * (1 - u) * sag;
+      // Угол касательной нити dy/dx для лёгкого естественного наклона листочков
+      const slope = (4 * (1 - 2 * u) * sag) / 96;
+      bulbs.push({ xSvg, xPct, yWire, u, slope });
+    }
+    if (garlandId === 'ivy') {
+      for (const lu of [0.05, 0.26, 0.50, 0.74, 0.95]) {
+        const lxSvg = k * archSpan + lu * archSpan;
+        const lxPct = lxSvg / 10;
+        const lyWire = yPin + 4 * lu * (1 - lu) * sag;
+        const tiltDeg = Math.round(((lu < 0.5 ? 1 : -1) * 24));
+        leaves.push({ xPct: lxPct, yWire: lyWire, tiltDeg });
+      }
+    }
+  }
+
+  return { viewH, archCount, archSpan, yPin, sag, pathD, bulbs, leaves };
 }
 
 export function renderGarlandHtml(garlandId, cfg = null, assets = null, shelfId = '') {
@@ -938,28 +991,40 @@ export function renderGarlandHtml(garlandId, cfg = null, assets = null, shelfId 
     const cg = cfg.customGarlands.find((g) => g.id === targetId);
     return renderCustomGarlandHtml(cg, assets, shelfId);
   }
-  const bulbCount = 18;
-  const bulbs = [];
-  for (let i = 0; i < bulbCount; i++) {
-    const x = 1.5 + (i / (bulbCount - 1)) * 97;
-    const wave = Math.sin((i % 4) * (Math.PI / 3)) * 12;
-    const y = 8 + wave;
+
+  const layout = computeGarlandLayout(garlandId);
+  const bulbsHtml = layout.bulbs.map((b) => {
+    const posStyle = `left:${b.xPct.toFixed(2)}%;top:${b.yWire.toFixed(2)}px`;
     if (garlandId === 'edison') {
-      bulbs.push(`<span class="shelf-bulb shelf-bulb-edison" style="left:${x.toFixed(1)}%;top:${y.toFixed(1)}px"></span>`);
-    } else if (garlandId === 'stars') {
-      bulbs.push(`<span class="shelf-bulb shelf-bulb-star" style="left:${x.toFixed(1)}%;top:${y.toFixed(1)}px">✦</span>`);
-    } else if (garlandId === 'ivy') {
-      bulbs.push(`<span class="shelf-bulb shelf-bulb-ivy" style="left:${x.toFixed(1)}%;top:${y.toFixed(1)}px"></span>`);
-    } else {
-      bulbs.push(`<span class="shelf-bulb shelf-bulb-warm" style="left:${x.toFixed(1)}%;top:${y.toFixed(1)}px"></span>`);
+      return `<span class="shelf-bulb shelf-bulb-edison" data-wire-y="${b.yWire.toFixed(2)}" style="${posStyle}"></span>`;
     }
-  }
+    if (garlandId === 'stars') {
+      return `<span class="shelf-bulb shelf-bulb-star" data-wire-y="${b.yWire.toFixed(2)}" style="${posStyle}">✦</span>`;
+    }
+    if (garlandId === 'ivy') {
+      return `<span class="shelf-bulb shelf-bulb-ivy" data-wire-y="${b.yWire.toFixed(2)}" style="${posStyle}"></span>`;
+    }
+    return `<span class="shelf-bulb shelf-bulb-warm" data-wire-y="${b.yWire.toFixed(2)}" style="${posStyle}"></span>`;
+  }).join('');
+
+  const leavesHtml = layout.leaves.map((lf) => (
+    `<span class="shelf-ivy-leaf" style="left:${lf.xPct.toFixed(2)}%;top:${lf.yWire.toFixed(2)}px;--leaf-rot:${lf.tiltDeg}deg"></span>`
+  )).join('');
+
+  const mainStroke = garlandId === 'ivy'
+    ? '#5a8f49'
+    : garlandId === 'stars'
+      ? 'rgba(224, 186, 112, 0.88)'
+      : 'rgba(186, 148, 94, 0.86)';
+
   return `
-    <div class="shelf-garland shelf-garland-${escAttr(garlandId)}" aria-hidden="true">
-      <svg class="shelf-garland-wire" viewBox="0 0 1000 32" preserveAspectRatio="none">
-        <path d="M0,4 Q125,28 250,4 T500,4 T750,4 T1000,4" fill="none" stroke="rgba(28,20,14,0.75)" stroke-width="2.5"/>
+    <div class="shelf-garland shelf-garland-${escAttr(garlandId)}" style="height:${layout.viewH}px" aria-hidden="true">
+      <svg class="shelf-garland-wire" viewBox="0 0 1000 ${layout.viewH}" preserveAspectRatio="none" style="height:${layout.viewH}px">
+        <path d="${layout.pathD}" fill="none" stroke="rgba(10, 6, 3, 0.78)" stroke-width="2.8" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+        <path d="${layout.pathD}" fill="none" stroke="${mainStroke}" stroke-width="1.55" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
       </svg>
-      ${bulbs.join('')}
+      ${leavesHtml}
+      ${bulbsHtml}
     </div>
   `;
 }
@@ -967,6 +1032,23 @@ export function renderGarlandHtml(garlandId, cfg = null, assets = null, shelfId 
 // ═══════════════════════════════════════════════
 //  6. РЕНДЕР ПОЛОК ОТ КРАЯ ДО КРАЯ ЭКРАНА
 // ═══════════════════════════════════════════════
+/**
+ * Вычисляет коэффициент взгляда сверху (0..1) в зависимости от вертикального положения книг на экране:
+ *   — 0.00 в верхней части экрана (взгляд прямо на уровне глаз: виден только корешок/обложка);
+ *   — плавный переход 0 → 1 от верха к низу экрана;
+ *   — 1.00 в нижней части экрана (взгляд немного сверху: помимо корешка виден верхний срез страниц и кант крышек).
+ */
+export function computeShelfPerspectiveFactor(bookTopY, viewportHeight = 800, topbarBottom = 56) {
+  const vh = Math.max(320, Number(viewportHeight) || 800);
+  const topBar = Math.max(0, Number(topbarBottom) || 56);
+  const usableH = Math.max(220, vh - topBar);
+  const eyeLevelY = topBar + usableH * 0.24;
+  const bottomZoneY = topBar + usableH * 0.80;
+  const raw = (bookTopY - eyeLevelY) / Math.max(120, bottomZoneY - eyeLevelY);
+  const clamped = Math.max(0, Math.min(1, raw));
+  return Math.round(clamped * 1000) / 1000;
+}
+
 function pickResponsiveShelfBackgroundUrl(assets) {
   const portraitUrl = assets.get('shelf_bg') || '';
   const landscapeUrl = assets.get('shelf_bg_landscape') || '';
@@ -1021,6 +1103,7 @@ export async function renderShelvesView(container, books, collections, settings,
     const isReading = book.status === 'reading';
     const offsetPx = cfg.bookOffsets?.[book.id] || 0;
     const offsetStyle = offsetPx > 0 ? `margin-left:${offsetPx}px;` : '';
+    const edgeColor = cfg.bookEdgeColors?.[book.id] || '#ebe1cf';
 
     if (mode === 'cover') {
       const coverSrc = safeUrl(book.coverUrl || book.cover || '');
@@ -1029,11 +1112,14 @@ export async function renderShelvesView(container, books, collections, settings,
       return `
         <div class="shelf-book shelf-book-face" data-book-id="${escAttr(book.id)}" data-idx="${idx}"
              data-book-offset="${offsetPx}"
-             style="${offsetStyle}--book-w:${faceW}px;--book-h:${faceH}px" role="button" tabindex="0"
+             style="${offsetStyle}--book-w:${faceW}px;--book-h:${faceH}px;--edge-color:${escAttr(edgeColor)};--spine-bg-dark:${palette.bgDark}" role="button" tabindex="0"
              aria-label="${escAttr(book.title)}">
-          ${coverSrc
-            ? `<img class="shelf-face-img" src="${esc(coverSrc)}" alt="${escAttr(book.title)}" loading="lazy" referrerpolicy="no-referrer" data-cover-fallback data-cover-title="${escAttr(book.title)}" data-cover-placeholder-class="shelf-face-img shelf-face-placeholder"/>`
-            : coverPlaceholderHtml(book.title, 'shelf-face-img shelf-face-placeholder')}
+          <span class="shelf-book-top-edge is-face-edge" aria-hidden="true"></span>
+          <div class="shelf-face-body">
+            ${coverSrc
+              ? `<img class="shelf-face-img" src="${esc(coverSrc)}" alt="${escAttr(book.title)}" loading="lazy" referrerpolicy="no-referrer" data-cover-fallback data-cover-title="${escAttr(book.title)}" data-cover-placeholder-class="shelf-face-img shelf-face-placeholder"/>`
+              : coverPlaceholderHtml(book.title, 'shelf-face-img shelf-face-placeholder')}
+          </div>
           ${isReading ? '<span class="shelf-bookmark-ribbon" aria-hidden="true"></span>' : ''}
         </div>
       `;
@@ -1044,9 +1130,12 @@ export async function renderShelvesView(container, books, collections, settings,
       return `
         <div class="shelf-book shelf-book-spine has-custom-spine" data-book-id="${escAttr(book.id)}" data-idx="${idx}"
              data-book-offset="${offsetPx}" data-spine-key="${escAttr(spineKey)}" data-auto-spine-w="${hasManualWidth ? '0' : '1'}"
-             style="${offsetStyle}--book-w:${width}px;--book-h:${height}px" role="button" tabindex="0"
+             style="${offsetStyle}--book-w:${width}px;--book-h:${height}px;--edge-color:${escAttr(edgeColor)};--spine-bg-dark:${palette.bgDark}" role="button" tabindex="0"
              aria-label="${escAttr(book.title)}">
-          ${renderSpineInnerHtml(book, { spineUrl, spineWidth: width })}
+          <span class="shelf-book-top-edge" aria-hidden="true"></span>
+          <div class="shelf-spine-body has-custom-spine">
+            ${renderSpineInnerHtml(book, { spineUrl, spineWidth: width })}
+          </div>
         </div>
       `;
     }
@@ -1055,9 +1144,12 @@ export async function renderShelvesView(container, books, collections, settings,
     return `
       <div class="shelf-book shelf-book-spine" data-book-id="${escAttr(book.id)}" data-idx="${idx}"
            data-book-offset="${offsetPx}" data-cover-palette="${escAttr(coverSrc)}"
-           style="${offsetStyle}--book-w:${width}px;--book-h:${height}px;--spine-bg:${palette.bg};--spine-bg-dark:${palette.bgDark};--spine-fg:${palette.fg}"
+           style="${offsetStyle}--book-w:${width}px;--book-h:${height}px;--spine-bg:${palette.bg};--spine-bg-dark:${palette.bgDark};--spine-fg:${palette.fg};--edge-color:${escAttr(edgeColor)}"
            role="button" tabindex="0" aria-label="${escAttr(book.title)}">
-        ${renderSpineInnerHtml(book, { spineUrl: '', spineWidth: width })}
+        <span class="shelf-book-top-edge" aria-hidden="true"></span>
+        <div class="shelf-spine-body">
+          ${renderSpineInnerHtml(book, { spineUrl: '', spineWidth: width })}
+        </div>
       </div>
     `;
   };
@@ -1287,6 +1379,77 @@ export async function renderShelvesView(container, books, collections, settings,
   } else {
     bindShelfInteraction(container, books, shelves, cfg, assets, callbacks);
   }
+
+  bindShelfPerspectiveScroll(container);
+}
+
+/**
+ * Динамически обновляет вертикальную перспективу книг (--view-above: 0..1) на каждой полке при прокрутке:
+ *   — внизу экрана книги видны немного сверху (виден корешок + верхний срез страниц);
+ *   — по мере пролистывания полки к верхней части экрана срез плавно сходит на нет и остаётся прямой вид только на корешок.
+ */
+export function updateShelvesPerspective(container) {
+  if (!container) return;
+  const units = container.querySelectorAll('.shelf-unit');
+  if (!units.length) return;
+  const vh = (typeof window !== 'undefined' && window.innerHeight > 0) ? window.innerHeight : 800;
+  const topbarEl = typeof document !== 'undefined' ? document.querySelector('.topbar') : null;
+  const topbarRect = topbarEl?.getBoundingClientRect?.();
+  const topbarBottom = (topbarRect && topbarRect.height > 0) ? topbarRect.bottom : 56;
+
+  units.forEach((unit, idx) => {
+    const row = unit.querySelector('.shelf-row') || unit;
+    const rect = row.getBoundingClientRect?.();
+    let bookTopY;
+    if (rect && (rect.height > 0 || rect.top !== 0 || rect.bottom !== 0)) {
+      // Верхний обрез книг начинается после 68px верхнего запаса .shelf-row
+      bookTopY = rect.top + 68;
+    } else {
+      // Фолбэк для окружений без layout (JSDOM): первая полка вверху, последующие ниже по экрану
+      bookTopY = topbarBottom + 150 + idx * 235;
+    }
+    const factor = computeShelfPerspectiveFactor(bookTopY, vh, topbarBottom);
+    unit.style.setProperty('--view-above', String(factor));
+    unit.dataset.viewAbove = factor.toFixed(3);
+  });
+}
+
+function bindShelfPerspectiveScroll(container) {
+  updateShelvesPerspective(container);
+  if (typeof window === 'undefined') return;
+
+  if (container._shelfPerspectiveCleanup) {
+    container._shelfPerspectiveCleanup();
+    container._shelfPerspectiveCleanup = null;
+  }
+
+  let rafId = null;
+  const scheduleUpdate = () => {
+    if (!container.isConnected || !container.querySelector('.shelves-stage')) {
+      if (container._shelfPerspectiveCleanup) container._shelfPerspectiveCleanup();
+      return;
+    }
+    if (rafId !== null) return;
+    if (typeof requestAnimationFrame === 'function') {
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        updateShelvesPerspective(container);
+      });
+    } else {
+      updateShelvesPerspective(container);
+    }
+  };
+
+  window.addEventListener('scroll', scheduleUpdate, { passive: true });
+  window.addEventListener('resize', scheduleUpdate, { passive: true });
+  container._shelfPerspectiveCleanup = () => {
+    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    window.removeEventListener('scroll', scheduleUpdate);
+    window.removeEventListener('resize', scheduleUpdate);
+  };
 }
 
 // ═══════════════════════════════════════════════
@@ -1774,6 +1937,7 @@ export function openBookFlipPreview(book, shelves, cfg, assets, callbacks = {}, 
   const actualShelfH = Math.round(parseFloat(sourceBookEl?.style?.getPropertyValue('--book-h')) || shelfDims.height);
 
   // Реальная толщина 3D-книги пропорциональна корешку на полке (при высоте 3D-макета 324px)
+  const book3dW = 216;
   const book3dH = 324;
   const spine3dW = Math.max(26, Math.min(72, Math.round(book3dH * (actualShelfW / Math.max(100, actualShelfH)))));
   const spineScaleX = (spine3dW / Math.max(12, actualShelfW)).toFixed(4);
@@ -1781,54 +1945,53 @@ export function openBookFlipPreview(book, shelves, cfg, assets, callbacks = {}, 
 
   let currentEdgeColor = cfg.bookEdgeColors?.[book.id] || '#ebe1cf';
 
-  // Вычисляем координаты вылета и возврата на полку
-  let dx = 0;
-  let dy = 34;
-  let sc = 0.52;
-  if (originRect && originRect.width > 0 && typeof window !== 'undefined' && window.innerWidth > 0) {
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const targetCenterY = Math.max(165, vh * 0.33);
-    dx = Math.round((originRect.left + originRect.width / 2) - vw / 2);
-    dy = Math.round((originRect.top + originRect.height / 2) - targetCenterY);
-    sc = Number(Math.max(0.32, Math.min(0.78, originRect.height / book3dH)).toFixed(3));
-  }
+  // Учитываем текущую вертикальную перспективу полки (внизу экрана книга видна чуть сверху)
+  const shelfUnitEl = sourceBookEl?.closest?.('.shelf-unit');
+  const viewAboveFactor = clampNum(parseFloat(shelfUnitEl?.style?.getPropertyValue('--view-above')) || 0, 0, 1, 0);
+  const originRotXDeg = (viewAboveFactor * 13).toFixed(2);
 
-  // Прячем исходную книгу на полке на время вылета и полёта обратно, чтобы она физически «вылетала» со своего места
-  if (sourceBookEl) sourceBookEl.classList.add('is-flying-away');
+  // Точные пропорции масштаба книги на полке относительно 3D-макета (0.00px расхождения при старте и посадке)
+  const refW = (originRect && originRect.width > 0) ? originRect.width : actualShelfW;
+  const refH = (originRect && originRect.height > 0) ? originRect.height : actualShelfH;
+  const scY = Number(Math.max(0.26, Math.min(0.88, refH / book3dH)).toFixed(4));
+  const scX = isFaceOutOnShelf
+    ? Number(Math.max(0.26, Math.min(0.88, refW / book3dW)).toFixed(4))
+    : Number(Math.max(0.22, Math.min(0.95, refW / spine3dW)).toFixed(4));
 
   overlay.innerHTML = `
     <div class="shelf-flip-stage">
-      <div class="shelf-flip-card ${isFaceOutOnShelf ? 'is-faceout-mode' : 'is-spine-mode'} is-entering-flight"
-           style="--flight-dx:${dx}px;--flight-dy:${dy}px;--flight-sc:${sc}">
+      <div class="shelf-flip-card ${isFaceOutOnShelf ? 'is-faceout-mode' : 'is-spine-mode'}"
+           style="--flight-dx:0px;--flight-dy:34px;--flight-sc-x:${scX};--flight-sc-y:${scY};--origin-rot-x:${originRotXDeg}deg">
         <div class="shelf-flip-3d-viewport">
-          <div class="shelf-flip-3d-book" id="sf-3d-book"
-               style="--spine-3d-w:${spine3dW}px;--spine-bg:${escAttr(liveBg)};--spine-bg-dark:${escAttr(liveBgDark)};--spine-fg:${escAttr(liveFg)};--edge-color:${escAttr(currentEdgeColor)}">
-            <!-- Задняя крышка переплёта -->
-            <div class="shelf-flip-back-cover" aria-hidden="true"></div>
+          <div class="shelf-flip-3d-carrier" id="sf-3d-carrier">
+            <div class="shelf-flip-3d-book" id="sf-3d-book"
+                 style="--spine-3d-w:${spine3dW}px;--spine-bg:${escAttr(liveBg)};--spine-bg-dark:${escAttr(liveBgDark)};--spine-fg:${escAttr(liveFg)};--edge-color:${escAttr(currentEdgeColor)}">
+              <!-- Задняя крышка переплёта -->
+              <div class="shelf-flip-back-cover" aria-hidden="true"></div>
 
-            <!-- Объёмный блок страниц (боковой, верхний и нижний срез под корешком и обложкой) -->
-            <div class="shelf-flip-pages shelf-flip-pages-right" aria-hidden="true"></div>
-            <div class="shelf-flip-pages shelf-flip-pages-bottom" aria-hidden="true"></div>
-            <div class="shelf-flip-pages shelf-flip-pages-top" aria-hidden="true"></div>
+              <!-- Объёмный блок страниц (боковой, верхний и нижний срез под корешком и обложкой) -->
+              <div class="shelf-flip-pages shelf-flip-pages-right" aria-hidden="true"></div>
+              <div class="shelf-flip-pages shelf-flip-pages-bottom" aria-hidden="true"></div>
+              <div class="shelf-flip-pages shelf-flip-pages-top" aria-hidden="true"></div>
 
-            <!-- Скруглённый переплётный шарнир между корешком и обложкой (без острого угла 90°) -->
-            <div class="shelf-flip-3d-hinge" aria-hidden="true"></div>
+              <!-- Скруглённый переплётный шарнир между корешком и обложкой (без острого угла 90°) -->
+              <div class="shelf-flip-3d-hinge" aria-hidden="true"></div>
 
-            <!-- Корешок: 100% идентичный корешку на полке -->
-            <div class="shelf-flip-3d-spine ${hasSpineImg ? 'has-custom-spine' : ''}" aria-hidden="true">
-              <div class="shelf-flip-spine-clone ${hasSpineImg ? 'has-custom-spine' : ''}"
-                   style="width:${actualShelfW}px;height:${actualShelfH}px;transform:scale(${spineScaleX}, ${spineScaleY})">
-                ${renderSpineInnerHtml(book, { spineUrl, spineWidth: actualShelfW, includeBookmark: true })}
+              <!-- Корешок: 100% идентичный корешку на полке -->
+              <div class="shelf-flip-3d-spine ${hasSpineImg ? 'has-custom-spine' : ''}" aria-hidden="true">
+                <div class="shelf-flip-spine-clone ${hasSpineImg ? 'has-custom-spine' : ''}"
+                     style="width:${actualShelfW}px;height:${actualShelfH}px;transform:scale(${spineScaleX}, ${spineScaleY})">
+                  ${renderSpineInnerHtml(book, { spineUrl, spineWidth: actualShelfW, includeBookmark: true })}
+                </div>
               </div>
-            </div>
 
-            <!-- Передняя обложка с переплётной канавкой у корешка -->
-            <div class="shelf-flip-cover-wrap">
-              ${coverSrc
-                ? `<img class="shelf-flip-cover" src="${esc(coverSrc)}" alt="${escAttr(book.title)}" referrerpolicy="no-referrer" data-cover-fallback data-cover-title="${escAttr(book.title)}" data-cover-placeholder-class="shelf-flip-cover shelf-flip-placeholder"/>`
-                : coverPlaceholderHtml(book.title, 'shelf-flip-cover shelf-flip-placeholder')}
-              <div class="shelf-flip-hinge-groove" aria-hidden="true"></div>
+              <!-- Передняя обложка с переплётной канавкой у корешка -->
+              <div class="shelf-flip-cover-wrap">
+                ${coverSrc
+                  ? `<img class="shelf-flip-cover" src="${esc(coverSrc)}" alt="${escAttr(book.title)}" referrerpolicy="no-referrer" data-cover-fallback data-cover-title="${escAttr(book.title)}" data-cover-placeholder-class="shelf-flip-cover shelf-flip-placeholder"/>`
+                  : coverPlaceholderHtml(book.title, 'shelf-flip-cover shelf-flip-placeholder')}
+                <div class="shelf-flip-hinge-groove" aria-hidden="true"></div>
+              </div>
             </div>
           </div>
         </div>
@@ -1880,12 +2043,39 @@ export function openBookFlipPreview(book, shelves, cfg, assets, callbacks = {}, 
   applyCoverFallback(overlay);
 
   const flipCard = overlay.querySelector('.shelf-flip-card');
+  const carrierEl = overlay.querySelector('#sf-3d-carrier');
   const book3dEl = overlay.querySelector('#sf-3d-book');
+
+  // Измеряем реальный центр 3D-носителя в DOM (до старта полёта), чтобы книга вылетала и приземлялась точно в свой слот без скачка!
+  if (flipCard && originRect && originRect.width > 0) {
+    const carrierRect = carrierEl?.getBoundingClientRect?.();
+    let targetCx;
+    let targetCy;
+    if (carrierRect && carrierRect.width > 0) {
+      targetCx = carrierRect.left + carrierRect.width / 2;
+      targetCy = carrierRect.top + carrierRect.height / 2;
+    } else if (typeof window !== 'undefined' && window.innerWidth > 0) {
+      targetCx = window.innerWidth / 2;
+      targetCy = Math.max(170, window.innerHeight * 0.35);
+    } else {
+      targetCx = originRect.left + originRect.width / 2;
+      targetCy = originRect.top + originRect.height / 2 - 34;
+    }
+    const exactDx = Math.round(((originRect.left + originRect.width / 2) - targetCx) * 10) / 10;
+    const exactDy = Math.round(((originRect.top + originRect.height / 2) - targetCy) * 10) / 10;
+    flipCard.style.setProperty('--flight-dx', `${exactDx}px`);
+    flipCard.style.setProperty('--flight-dy', `${exactDy}px`);
+  }
+
+  // Прячем исходную книгу на полке синхронно со стартом полёта 3D-копии
+  if (sourceBookEl) sourceBookEl.classList.add('is-flying-away');
+  flipCard?.classList.add('is-entering-flight');
+
   let uiTimer = null;
   let closeTimer = null;
   let isClosing = false;
 
-  const revealDelay = isFaceOutOnShelf ? 560 : FLIP_UI_REVEAL_DELAY_MS;
+  const revealDelay = isFaceOutOnShelf ? 640 : FLIP_UI_REVEAL_DELAY_MS;
 
   if (flipCard) {
     void flipCard.offsetWidth;
@@ -1913,10 +2103,10 @@ export function openBookFlipPreview(book, shelves, cfg, assets, callbacks = {}, 
   };
 
   /**
-   * Обратная анимация закрытия:
+   * Плавная обратная анимация закрытия без зависания у полки и без резкого скачка:
    *   1) мгновенно плавно гаснет интерфейс вокруг книги (.is-ui-visible снимается);
-   *   2) книга улетает обратно на своё место на полке (с разворотом в корешок либо без разворота, если стояла обложкой);
-   *   3) размытие фона рассеивается, исходная книга на полке проявляется.
+   *   2) если полка успела сдвинуться, пересчитываем точные координаты посадки книги;
+   *   3) непрерывная 2-точечная S-кривая ведёт книгу прямо в слот полки, после чего слот бесшовно проявляется.
    */
   const closeWithReverseAnimation = () => {
     if (isClosing) return;
@@ -1925,25 +2115,51 @@ export function openBookFlipPreview(book, shelves, cfg, assets, callbacks = {}, 
     untrackOverlay(overlay);
 
     flipCard?.classList.remove('is-ui-visible', 'is-entering-flight');
-    // Перезапускаем CSS-ключевые кадры на вылет обратно к полке
+
+    // Актуализируем координаты слота на случай ресайза окна во время просмотра
+    if (flipCard && sourceBookEl?.isConnected && carrierEl) {
+      const liveOrigin = sourceBookEl.getBoundingClientRect?.();
+      const liveCarrier = carrierEl.getBoundingClientRect?.();
+      if (liveOrigin && liveOrigin.width > 0 && liveCarrier && liveCarrier.width > 0) {
+        const dxNow = Math.round(((liveOrigin.left + liveOrigin.width / 2) - (liveCarrier.left + liveCarrier.width / 2)) * 10) / 10;
+        const dyNow = Math.round(((liveOrigin.top + liveOrigin.height / 2) - (liveCarrier.top + liveCarrier.height / 2)) * 10) / 10;
+        flipCard.style.setProperty('--flight-dx', `${dxNow}px`);
+        flipCard.style.setProperty('--flight-dy', `${dyNow}px`);
+      }
+    }
+
     void flipCard?.offsetWidth;
     flipCard?.classList.add('is-closing-flight');
     overlay.classList.add('is-backdrop-leaving');
 
-    const dur = isFaceOutOnShelf ? 660 : FLIP_CLOSE_DURATION_MS;
-    closeTimer = setTimeout(() => {
+    let finished = false;
+    const finishLanding = () => {
+      if (finished) return;
+      finished = true;
+      if (closeTimer) {
+        clearTimeout(closeTimer);
+        closeTimer = null;
+      }
       restoreSourceBook();
       overlay.remove();
-    }, dur);
+    };
+
+    carrierEl?.addEventListener('animationend', (ev) => {
+      if (ev.target === carrierEl) finishLanding();
+    }, { once: true });
+
+    const dur = isFaceOutOnShelf ? 560 : FLIP_CLOSE_DURATION_MS;
+    closeTimer = setTimeout(finishLanding, dur + 20);
   };
 
   trackOverlay(overlay, { onClose: closeWithReverseAnimation });
 
-  // Живое переключение цвета среза страниц прямо на 3D-макете
+  // Живое переключение цвета среза страниц прямо на 3D-макете + мгновенное обновление верхнего среза на полке
   const applyEdgeColor = async (hex) => {
     const clean = sanitizeHexColor(hex, '#ebe1cf');
     currentEdgeColor = clean;
     book3dEl?.style.setProperty('--edge-color', clean);
+    sourceBookEl?.style?.setProperty('--edge-color', clean);
     overlay.querySelectorAll('[data-sf-edge]').forEach((d) => {
       d.classList.toggle('active', d.dataset.sfEdge.toLowerCase() === clean.toLowerCase());
     });
