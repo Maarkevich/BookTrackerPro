@@ -42,6 +42,7 @@ import {
   loadCollections, loadChallenges, loadTags, putTag, delTag,
   moveCollection, getNextCollectionOrder,
   exportAll, importAll, getDBSize,
+  inspectIndexedDbCovers, deleteCoversByKeys,
   repairCovers, isValidCoverBlob,
   repairDanglingRefs, DBBlockedError,
   putPendingSync, getPendingSync, saveReviewForBook
@@ -77,7 +78,7 @@ import {
   DEFAULT_SHELVES_CONFIG, PAGE_EDGE_PRESETS, ensureShelvesConfig, renderShelvesView,
   renderShelvesSettingsMarkup, bindShelvesSettingsEvents,
   openShelvesSettingsModal, saveShelfAssetBlob, removeShelfAsset, getShelfAssetUrl,
-  openSpineCaptureAndCropModal,
+  openSpineCaptureAndCropModal, clearShelfAssetMemoryCache,
 } from './shelves.js';
 import { captureQuoteByPhoto, checkOcrSupport, prepareOcrOffline, isOcrReadyOffline, isOcrActive } from './ocr.js';
 import {
@@ -5727,12 +5728,15 @@ function renderSettingsTab() {
         <button id="set-import" class="btn-secondary">Импорт (синхронизация)</button>
       </div>
       <input type="file" id="set-import-file" accept=".json" class="hidden"/>
+      <div class="btn-group mt-8">
+        <button id="set-cache-manager" class="btn-secondary">${icon('trash', 14)} Выборочная очистка кеша</button>
+      </div>
       <div class="btn-group"><button id="set-clear" class="btn-danger">Очистить всё</button></div>
       <div class="hint mt-8">Размер базы: <span id="set-dbsize">...</span></div>
     </div>
     <div class="settings-section">
       <h3>${icon('gear', 15)} О приложении</h3>
-      <p class="hint">Book Tracker Pro v3.9.15 · Трекер книг для бук-блогера · Работает оффлайн</p>
+      <p class="hint">Book Tracker Pro v3.9.16 · Трекер книг для бук-блогера · Работает оффлайн</p>
     </div>
   `;
 
@@ -6303,19 +6307,31 @@ function renderSettingsTab() {
   });
   const importFile = mc.querySelector('#set-import-file');
   bind('#set-import', () => importFile.click());
-  // 🆕 v3.8.5: импорт = синхронизация (добавляет отсутствующее)
+  // 🆕 v3.8.5+: импорт = полная синхронизация (книги, настройки, обложки, фото корешков, фоны/декор/гирлянды полок)
   importFile?.addEventListener('change', async (e) => {
     const file = e.target.files[0];
     if (!file) return;
     try {
       const result = await importAll(JSON.parse(await file.text()));
+      clearShelfAssetMemoryCache();
       await refreshData();
       if (result && typeof result === 'object' && ('addedBooks' in result)) {
-        showToast(`📥 Добавлено: ${result.addedBooks} книг, ${result.addedCollections} подборок, ${result.addedChallenges} челленджей · пропущено дублей: ${result.skippedBooks}${result.appliedSettings ? ` · настроек: ${result.appliedSettings}` : ''}`, 'success');
+        const mediaExtra = (result.addedCovers || result.addedShelfAssets)
+          ? ` · обложек: ${result.addedCovers || 0}, медиа полок/корешков: ${result.addedShelfAssets || 0}`
+          : '';
+        showToast(`📥 Добавлено: ${result.addedBooks} книг, ${result.addedCollections} подборок, ${result.addedChallenges} челленджей · пропущено дублей: ${result.skippedBooks}${mediaExtra}${result.appliedSettings ? ` · настроек: ${result.appliedSettings}` : ''}`, 'success');
       } else {
         showToast('📥 Импортировано', 'success');
       }
     } catch { showToast('❌ Ошибка импорта', 'error'); }
+  });
+  bind('#set-cache-manager', () => {
+    openSelectiveCacheModal({
+      onCleaned: async () => {
+        const dbSizeEl = mc.querySelector('#set-dbsize');
+        if (dbSizeEl) dbSizeEl.textContent = await getDBSize();
+      },
+    });
   });
   bind('#set-clear', async () => {
     const ok = await showConfirm('Удалить ВСЕ данные? Это необратимо!', { danger: true, okText: 'Удалить всё' });
@@ -6572,6 +6588,284 @@ if (!document.getElementById('fab-styles')) {
   style.id = 'fab-styles';
   style.textContent = FAB_STYLES;
   document.head.appendChild(style);
+}
+
+// ═══════════════════════════════════════════════
+//  🆕 v3.9.16: ВЫБОРОЧНАЯ ОЧИСТКА КЕША И МЕДИА-ХРАНИЛИЩА
+// ═══════════════════════════════════════════════
+function formatCacheBytes(bytes) {
+  const n = Math.max(0, Number(bytes) || 0);
+  if (n < 1024) return `${n} Б`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} КБ`;
+  return `${(n / (1024 * 1024)).toFixed(2)} МБ`;
+}
+
+async function measureCacheStorageGroup(cacheNames) {
+  let count = 0;
+  let bytes = 0;
+  if (typeof caches === 'undefined' || !cacheNames.length) return { count, bytes };
+  for (const name of cacheNames) {
+    try {
+      const c = await caches.open(name);
+      const reqs = await c.keys();
+      count += reqs.length;
+      for (const req of reqs) {
+        try {
+          const res = await c.match(req);
+          if (!res) continue;
+          const cl = Number(res.headers?.get?.('content-length'));
+          if (Number.isFinite(cl) && cl > 0) {
+            bytes += cl;
+          } else if (typeof res.clone === 'function') {
+            const blob = await res.clone().blob();
+            bytes += blob?.size || 0;
+          }
+        } catch { /* opaque / unreadable entry */ }
+      }
+    } catch { /* ignore */ }
+  }
+  return { count, bytes };
+}
+
+export async function inspectAppCaches() {
+  let allCacheNames = [];
+  if (typeof caches !== 'undefined' && typeof caches.keys === 'function') {
+    try {
+      allCacheNames = (await caches.keys()).filter((n) => n.startsWith('btp-'));
+    } catch { allCacheNames = []; }
+  }
+  const swCoverNames = allCacheNames.filter((n) => n.startsWith('btp-covers-'));
+  const swOcrNames = allCacheNames.filter((n) => n.startsWith('btp-ocr-'));
+  const swShellNames = allCacheNames.filter((n) => !n.startsWith('btp-covers-') && !n.startsWith('btp-ocr-'));
+
+  const [swShell, swCovers, swOcr, idb] = await Promise.all([
+    measureCacheStorageGroup(swShellNames),
+    measureCacheStorageGroup(swCoverNames),
+    measureCacheStorageGroup(swOcrNames),
+    inspectIndexedDbCovers().catch(() => ({
+      bookCovers: { keys: [], bytes: 0 },
+      spines: { keys: [], bytes: 0 },
+      shelfBgAndPlank: { keys: [], bytes: 0 },
+      shelfDecorsAndGarlands: { keys: [], bytes: 0 },
+    })),
+  ]);
+
+  // Временные кеши в localStorage (превью ссылок Microlink и служебные временные ключи, БЕЗ книг и API-ключей)
+  const tempLsKeys = [];
+  let tempLsBytes = 0;
+  try {
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (!k) continue;
+      if (k.startsWith('btp_preview_') || k.startsWith('btp_cache_') || k.startsWith('microlink_')) {
+        tempLsKeys.push(k);
+        tempLsBytes += (localStorage.getItem(k) || '').length * 2;
+      }
+    }
+  } catch { /* ignore */ }
+
+  return [
+    {
+      id: 'sw_covers',
+      title: 'Сетевой кеш обложек (Service Worker)',
+      desc: 'Закешированные обложки, загруженные из интернета (btp-covers-*). Подгрузятся заново при наличии сети.',
+      count: swCovers.count,
+      bytes: swCovers.bytes,
+      cacheNames: swCoverNames,
+      defaultChecked: swCovers.count > 0,
+    },
+    {
+      id: 'temp_previews',
+      title: 'Кеш превью ссылок и каталога моделей',
+      desc: 'Временный кеш Microlink-превью ссылок и загруженных списков моделей ИИ. API-ключи и настройки не затрагиваются.',
+      count: tempLsKeys.length + _loadedModelsByProfile.size,
+      bytes: tempLsBytes,
+      lsKeys: tempLsKeys,
+      defaultChecked: tempLsKeys.length > 0,
+    },
+    {
+      id: 'sw_ocr',
+      title: 'Офлайн-кеш OCR / Tesseract',
+      desc: 'Тяжёлые файлы распознавания текста (WASM + русская языковая модель). При следующем OCR скачаются заново.',
+      count: swOcr.count,
+      bytes: swOcr.bytes,
+      cacheNames: swOcrNames,
+      defaultChecked: false,
+    },
+    {
+      id: 'sw_shell',
+      title: 'Кеш файлов интерфейса приложения (PWA)',
+      desc: 'HTML, CSS и JS-файлы оболочки приложения (btp-v*). При следующем обновлении страницы загрузятся с сервера.',
+      count: swShell.count,
+      bytes: swShell.bytes,
+      cacheNames: swShellNames,
+      defaultChecked: false,
+    },
+    {
+      id: 'idb_book_covers',
+      title: 'Локальные обложки книг в базе (IndexedDB)',
+      desc: 'Сохранённые на устройстве изображения обложек книг. Внешние URL-ссылки в карточках останутся.',
+      count: idb.bookCovers.keys.length,
+      bytes: idb.bookCovers.bytes,
+      idbKeys: idb.bookCovers.keys,
+      defaultChecked: false,
+    },
+    {
+      id: 'idb_spines',
+      title: 'Фотографии корешков книг (IndexedDB)',
+      desc: 'Загруженные и обрезанные фото корешков для режима «Полки». Без них корешки будут рисоваться автоматически по цвету обложки.',
+      count: idb.spines.keys.length,
+      bytes: idb.spines.bytes,
+      idbKeys: idb.spines.keys,
+      defaultChecked: false,
+    },
+    {
+      id: 'idb_shelf_theme',
+      title: 'Свои фоны и текстуры досок полок',
+      desc: 'Загруженные портретный/альбомный фоны полок и текстура досок. Предустановленные темы останутся доступными.',
+      count: idb.shelfBgAndPlank.keys.length,
+      bytes: idb.shelfBgAndPlank.bytes,
+      idbKeys: idb.shelfBgAndPlank.keys,
+      defaultChecked: false,
+    },
+    {
+      id: 'idb_shelf_decor',
+      title: 'Свои изображения декора и гирлянд',
+      desc: 'Загруженные пользователем картинки декоративных элементов и собственных фонариков/гирлянд.',
+      count: idb.shelfDecorsAndGarlands.keys.length,
+      bytes: idb.shelfDecorsAndGarlands.bytes,
+      idbKeys: idb.shelfDecorsAndGarlands.keys,
+      defaultChecked: false,
+    },
+  ];
+}
+
+export async function clearSelectedCaches(selectedIds, inspectedCategories = null) {
+  const cats = inspectedCategories || await inspectAppCaches();
+  const chosen = new Set(selectedIds || []);
+  let clearedCategories = 0;
+  let clearedItems = 0;
+  let freedBytes = 0;
+  let touchedShelfAssets = false;
+
+  for (const cat of cats) {
+    if (!chosen.has(cat.id)) continue;
+    clearedCategories++;
+    freedBytes += cat.bytes || 0;
+
+    if (Array.isArray(cat.cacheNames) && typeof caches !== 'undefined') {
+      for (const name of cat.cacheNames) {
+        try {
+          await caches.delete(name);
+          clearedItems += cat.count || 1;
+        } catch { /* ignore */ }
+      }
+    }
+    if (cat.id === 'temp_previews') {
+      try { clearPreviewCache(); } catch { /* ignore */ }
+      _loadedModelsByProfile.clear();
+      for (const k of (cat.lsKeys || [])) {
+        try { localStorage.removeItem(k); clearedItems++; } catch { /* ignore */ }
+      }
+    }
+    if (Array.isArray(cat.idbKeys) && cat.idbKeys.length > 0) {
+      clearedItems += await deleteCoversByKeys(cat.idbKeys);
+      if (cat.id !== 'idb_book_covers') touchedShelfAssets = true;
+    }
+  }
+
+  if (touchedShelfAssets) {
+    clearShelfAssetMemoryCache();
+  }
+  return { clearedCategories, clearedItems, freedBytes };
+}
+
+export async function openSelectiveCacheModal({ onCleaned = null } = {}) {
+  const overlay = document.createElement('div');
+  overlay.className = 'overlay';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.innerHTML = `
+    <div class="overlay-panel" style="width:min(96vw,540px);max-height:90dvh">
+      <div class="overlay-header">
+        <h2>${icon('trash', 16)} Выборочная очистка кеша</h2>
+        <button type="button" class="icon-btn cm-close" aria-label="Закрыть">${icon('close', 16)}</button>
+      </div>
+      <div class="overlay-body" id="cm-body">
+        <div class="text-small text-muted">⏳ Подсчитываю размер кешей и медиа-хранилища...</div>
+      </div>
+    </div>
+  `;
+  document.body.appendChild(overlay);
+  const close = () => { overlay.remove(); untrackOverlay(overlay); };
+  trackOverlay(overlay, { onClose: close });
+  overlay.querySelector('.cm-close')?.addEventListener('click', close);
+
+  const cats = await inspectAppCaches();
+  const body = overlay.querySelector('#cm-body');
+  if (!body || !overlay.isConnected) return;
+
+  body.innerHTML = `
+    <div class="text-small text-muted mb-12">
+      Отметьте, какие именно данные очистить. <strong>Книги, отзывы, цитаты, серии, подборки, челленджи, теги и настройки НЕ удаляются.</strong>
+    </div>
+    <div class="cache-cat-list" id="cm-list">
+      ${cats.map((c) => {
+        const isEmpty = c.count === 0 && c.bytes === 0;
+        return `
+          <label class="cache-cat-row ${isEmpty ? 'is-empty' : ''}">
+            <input type="checkbox" value="${escAttr(c.id)}" ${c.defaultChecked ? 'checked' : ''} ${isEmpty ? 'disabled' : ''}/>
+            <div class="cache-cat-info">
+              <div class="cache-cat-head">
+                <span>${esc(c.title)}</span>
+                <span class="cache-cat-size">${c.count} шт. · ${formatCacheBytes(c.bytes)}</span>
+              </div>
+              <div class="cache-cat-desc">${esc(c.desc)}</div>
+            </div>
+          </label>
+        `;
+      }).join('')}
+    </div>
+    <div class="flex items-center justify-between gap-8 mt-12" style="flex-wrap:wrap">
+      <div class="text-small">Будет освобождено: <strong id="cm-total-freed">0 Б</strong></div>
+      <div class="flex gap-8">
+        <button type="button" id="cm-select-safe" class="btn-secondary btn-small" style="width:auto">Только временный кеш</button>
+        <button type="button" id="cm-clear-btn" class="btn-primary btn-small" style="width:auto">${icon('trash', 14)} Очистить выбранное</button>
+      </div>
+    </div>
+  `;
+
+  const byId = new Map(cats.map((c) => [c.id, c]));
+  const totalEl = body.querySelector('#cm-total-freed');
+  const clearBtn = body.querySelector('#cm-clear-btn');
+
+  const syncSelectedTotal = () => {
+    const checked = [...body.querySelectorAll('#cm-list input[type="checkbox"]:checked')].map((cb) => cb.value);
+    const bytes = checked.reduce((sum, id) => sum + (byId.get(id)?.bytes || 0), 0);
+    if (totalEl) totalEl.textContent = `${formatCacheBytes(bytes)} (${checked.length} кат.)`;
+    if (clearBtn) clearBtn.disabled = checked.length === 0;
+    return checked;
+  };
+  syncSelectedTotal();
+
+  body.querySelector('#cm-list')?.addEventListener('change', syncSelectedTotal);
+  body.querySelector('#cm-select-safe')?.addEventListener('click', () => {
+    const safeIds = new Set(['sw_covers', 'temp_previews', 'sw_ocr', 'sw_shell']);
+    body.querySelectorAll('#cm-list input[type="checkbox"]:not(:disabled)').forEach((cb) => {
+      cb.checked = safeIds.has(cb.value);
+    });
+    syncSelectedTotal();
+  });
+
+  clearBtn?.addEventListener('click', async () => {
+    const selectedIds = syncSelectedTotal();
+    if (selectedIds.length === 0) return;
+    clearBtn.disabled = true;
+    const res = await clearSelectedCaches(selectedIds, cats);
+    await onCleaned?.(res);
+    close();
+    showToast(`🧹 Очищено: ${res.clearedCategories} кат. (освобождено ~${formatCacheBytes(res.freedBytes)})`, 'success');
+  });
 }
 
 // ═══════════════════════════════════════════════

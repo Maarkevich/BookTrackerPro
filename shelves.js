@@ -340,9 +340,19 @@ async function ensureValidImageBlob(blob, fallbackW = 320, fallbackH = 480) {
   return (pngBlob && pngBlob.size >= 220) ? pngBlob : blob;
 }
 
+export function clearShelfAssetMemoryCache() {
+  for (const url of _assetUrls.values()) {
+    if (url) {
+      try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+    }
+  }
+  _assetUrls.clear();
+  _spineAspectCache.clear();
+}
+
 export async function getShelfAssetUrl(assetKey) {
   if (!assetKey) return '';
-  if (_assetUrls.has(assetKey)) return _assetUrls.get(assetKey);
+  if (_assetUrls.has(assetKey)) return _assetUrls.get(assetKey) || '';
   try {
     const map = await loadCovers([assetKey]);
     const blob = map.get(assetKey);
@@ -351,6 +361,7 @@ export async function getShelfAssetUrl(assetKey) {
       _assetUrls.set(assetKey, url);
       return url;
     }
+    _assetUrls.set(assetKey, '');
   } catch { /* ignore */ }
   return '';
 }
@@ -361,17 +372,21 @@ export async function loadShelfAssetsMap(keys) {
   if (missing.length > 0) {
     try {
       const loaded = await loadCovers(missing);
-      for (const [k, blob] of loaded.entries()) {
+      for (const k of missing) {
+        const blob = loaded.get(k);
         if (blob) {
-          const url = URL.createObjectURL(blob);
-          _assetUrls.set(k, url);
+          _assetUrls.set(k, URL.createObjectURL(blob));
+        } else {
+          // Кешируем отсутствие ассета, чтобы не опрашивать IndexedDB на каждом рендере для книг без фото корешка
+          _assetUrls.set(k, '');
         }
       }
     } catch { /* ignore */ }
   }
   const out = new Map();
   for (const k of unique) {
-    if (_assetUrls.has(k)) out.set(k, _assetUrls.get(k));
+    const u = _assetUrls.get(k);
+    if (u) out.set(k, u);
   }
   return out;
 }
@@ -392,8 +407,8 @@ export async function removeShelfAsset(assetKey) {
   const prev = _assetUrls.get(assetKey);
   if (prev) {
     try { URL.revokeObjectURL(prev); } catch {}
-    _assetUrls.delete(assetKey);
   }
+  _assetUrls.set(assetKey, '');
   _spineAspectCache.delete(assetKey);
   return deleteCover(assetKey);
 }
@@ -1595,16 +1610,44 @@ export async function renderShelvesView(container, books, collections, settings,
     else img.addEventListener('load', applyNaturalRatio, { once: true });
   });
 
+  // Палитры корешков из обложек: сначала мгновенно применяем кеш, остальные декодируем порциями (max 4), чтобы не тормозить первый кадр полок
+  const pendingPalettes = [];
   container.querySelectorAll('.shelf-book-spine[data-cover-palette]').forEach((el) => {
     const src = el.dataset.coverPalette;
     if (!src) return;
-    extractCoverPalette(src).then((pal) => {
-      if (!pal || !el.isConnected) return;
-      el.style.setProperty('--spine-bg', pal.bg);
-      el.style.setProperty('--spine-bg-dark', pal.bgDark);
-      el.style.setProperty('--spine-fg', pal.fg);
-    });
+    const cached = _paletteCache.get(src);
+    if (cached) {
+      el.style.setProperty('--spine-bg', cached.bg);
+      el.style.setProperty('--spine-bg-dark', cached.bgDark);
+      el.style.setProperty('--spine-fg', cached.fg);
+    } else if (cached !== null) {
+      pendingPalettes.push({ el, src });
+    }
   });
+  if (pendingPalettes.length > 0) {
+    let cursor = 0;
+    const CONCURRENCY = 4;
+    const runNext = () => {
+      if (cursor >= pendingPalettes.length) return;
+      const { el, src } = pendingPalettes[cursor++];
+      if (!el.isConnected) { runNext(); return; }
+      extractCoverPalette(src).then((pal) => {
+        if (!pal) {
+          _paletteCache.set(src, null);
+        } else if (el.isConnected) {
+          el.style.setProperty('--spine-bg', pal.bg);
+          el.style.setProperty('--spine-bg-dark', pal.bgDark);
+          el.style.setProperty('--spine-fg', pal.fg);
+        }
+      }).finally(runNext);
+    };
+    const startBatch = () => {
+      const count = Math.min(CONCURRENCY, pendingPalettes.length);
+      for (let i = 0; i < count; i++) runNext();
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(startBatch);
+    else startBatch();
+  }
 
   const openPlaqueEditor = (shelfObj) => {
     openShelfPlaqueAndBooksModal(shelfObj, shelves, callbacks?.allLibraryBooks || books, cfg, callbacks, collections);
@@ -1671,21 +1714,29 @@ export function updateShelvesPerspective(container) {
   const topbarRect = topbarEl?.getBoundingClientRect?.();
   const topbarBottom = (topbarRect && topbarRect.height > 0) ? topbarRect.bottom : 56;
 
+  // Пакетное чтение геометрии без чередования read/write (исключает forced reflow)
+  const measured = [];
   units.forEach((unit, idx) => {
     const row = unit.querySelector('.shelf-row') || unit;
     const rect = row.getBoundingClientRect?.();
     let bookTopY;
     if (rect && (rect.height > 0 || rect.top !== 0 || rect.bottom !== 0)) {
-      // Верхний обрез книг начинается после 68px верхнего запаса .shelf-row
+      if (rect.bottom < -360 || rect.top > vh + 360) return;
       bookTopY = rect.top + 68;
     } else {
-      // Фолбэк для окружений без layout (JSDOM): первая полка вверху, последующие ниже по экрану
       bookTopY = topbarBottom + 150 + idx * 235;
     }
     const factor = computeShelfPerspectiveFactor(bookTopY, vh, topbarBottom);
+    if (unit._lastViewAbove !== factor) {
+      measured.push({ unit, factor });
+    }
+  });
+
+  for (const { unit, factor } of measured) {
+    unit._lastViewAbove = factor;
     unit.style.setProperty('--view-above', String(factor));
     unit.dataset.viewAbove = factor.toFixed(3);
-  });
+  }
 }
 
 function bindShelfPerspectiveScroll(container) {
@@ -1727,87 +1778,168 @@ function bindShelfPerspectiveScroll(container) {
 }
 
 // ═══════════════════════════════════════════════
-//  7A. СВОБОДНАЯ РАССТАНОВКА КНИГ В ЛЮБОМ МЕСТЕ НЕПОЛНОЙ ПОЛКИ
+//  7A. СВОБОДНАЯ ПЕРЕСТАНОВКА КНИГ НА ПОЛКЕ (ПЕРЕСКОК ЧЕРЕЗ СОСЕДЕЙ + РАСХОЖДЕНИЕ + БЕЗ МОРГАНИЯ)
 // ═══════════════════════════════════════════════
 function bindFreeShelfArrangeInteraction(container, shelves, cfg, callbacks) {
   container.querySelectorAll('.shelf-row').forEach((row) => {
+    const shelfId = row.dataset.shelfRow || '';
     let dragState = null;
+
+    const clearNeighborShifts = (booksList) => {
+      booksList.forEach((el) => {
+        el.style.removeProperty('--arrange-shift');
+      });
+    };
 
     row.addEventListener('pointerdown', (e) => {
       const bookEl = e.target.closest('.shelf-book');
       if (!bookEl) return;
       e.preventDefault();
-      const bookId = bookEl.dataset.bookId;
       const allBooks = [...row.querySelectorAll('.shelf-book')];
-      const idx = allBooks.indexOf(bookEl);
-      const nextEl = idx >= 0 && idx + 1 < allBooks.length ? allBooks[idx + 1] : null;
-      const nextId = nextEl?.dataset?.bookId || '';
+      const origIdx = allBooks.indexOf(bookEl);
+      if (origIdx < 0) return;
 
-      const startOffset = parseInt(bookEl.style.marginLeft, 10) || Number(cfg.bookOffsets?.[bookId] || 0);
-      const nextStartOffset = nextEl
-        ? (parseInt(nextEl.style.marginLeft, 10) || Number(cfg.bookOffsets?.[nextId] || 0))
-        : 0;
+      const rowRect = row.getBoundingClientRect?.() || { left: 0, right: 360, width: 360 };
+      const bookRect = bookEl.getBoundingClientRect?.() || { left: origIdx * 34, width: 32 };
+      const dragW = bookRect.width || parseFloat(bookEl.style.getPropertyValue('--book-w')) || 32;
+      const startCenterX = (bookRect.width > 0)
+        ? (bookRect.left + bookRect.width / 2)
+        : (origIdx * (dragW + 1) + dragW / 2);
 
-      // Свободное место на полке справа, чтобы книга не выталкивала соседей за пределы неполной полки
-      const rowW = row.clientWidth || 360;
-      let occupiedW = 32;
-      allBooks.forEach((el) => {
-        occupiedW += (el.offsetWidth || parseFloat(el.style.getPropertyValue('--book-w')) || 32) + 1;
-      });
-      const maxFreeSlack = Math.max(240, rowW - occupiedW + startOffset + nextStartOffset);
+      const others = allBooks
+        .filter((el) => el !== bookEl)
+        .map((el, i) => {
+          const r = el.getBoundingClientRect?.() || { left: 0, right: 0, width: 0 };
+          const w = r.width || parseFloat(el.style.getPropertyValue('--book-w')) || 32;
+          const origOtherIdx = i >= origIdx ? i + 1 : i;
+          const left = r.width > 0 ? r.left : (origOtherIdx * (w + 1));
+          return { el, w, left, right: left + w, midX: left + w / 2 };
+        });
 
       dragState = {
         pointerId: e.pointerId,
         bookEl,
-        bookId,
-        nextEl,
-        nextId,
-        startX: e.clientX,
-        startOffset,
-        nextStartOffset,
-        curOffset: startOffset,
-        curNextOffset: nextStartOffset,
-        maxFreeSlack,
+        bookId: bookEl.dataset.bookId,
+        allBooks,
+        others,
+        origIdx,
+        targetSlot: origIdx,
+        dragW,
+        startClientX: e.clientX,
+        startCenterX,
+        lastDx: 0,
+        rowRect,
       };
+      row.classList.add('is-arranging-row');
       bookEl.classList.add('is-arranging-book');
       try { bookEl.setPointerCapture?.(e.pointerId); } catch { /* ignore */ }
     });
 
     row.addEventListener('pointermove', (e) => {
       if (!dragState || dragState.pointerId !== e.pointerId) return;
-      const dx = Math.round(e.clientX - dragState.startX);
-      const nextVal = Math.max(0, Math.min(dragState.maxFreeSlack, dragState.startOffset + dx));
-      const actualDelta = nextVal - dragState.startOffset;
+      const dx = Math.round(e.clientX - dragState.startClientX);
+      dragState.lastDx = dx;
+      dragState.bookEl.style.setProperty('--arrange-drag-x', `${dx}px`);
 
-      dragState.curOffset = nextVal;
-      dragState.bookEl.style.marginLeft = nextVal > 0 ? `${nextVal}px` : '';
-
-      // Компенсируем зазор следующей книги, чтобы двигалась именно выбранная книга внутри свободного пространства
-      if (dragState.nextEl && dragState.nextStartOffset > 0) {
-        const compensated = Math.max(0, dragState.nextStartOffset - actualDelta);
-        dragState.curNextOffset = compensated;
-        dragState.nextEl.style.marginLeft = compensated > 0 ? `${compensated}px` : '';
+      const curCenterX = dragState.startCenterX + dx;
+      let targetSlot = 0;
+      for (let i = 0; i < dragState.others.length; i++) {
+        if (curCenterX > dragState.others[i].midX) {
+          targetSlot = i + 1;
+        }
       }
+      dragState.targetSlot = targetSlot;
+
+      const step = dragState.dragW + 1;
+      const spread = 8; // соседние книги слегка расходятся в стороны, освобождая место под книгу
+      dragState.others.forEach((item, i) => {
+        let shift = 0;
+        if (targetSlot > dragState.origIdx && i >= dragState.origIdx && i < targetSlot) {
+          shift -= step;
+        } else if (targetSlot < dragState.origIdx && i >= targetSlot && i < dragState.origIdx) {
+          shift += step;
+        }
+        if (i === targetSlot - 1) shift -= spread;
+        if (i === targetSlot) shift += spread;
+        item.el.style.setProperty('--arrange-shift', shift !== 0 ? `${shift}px` : '0px');
+      });
     });
 
     const finishDrag = async (e) => {
       if (!dragState || dragState.pointerId !== e.pointerId) return;
       const st = dragState;
       dragState = null;
+
+      row.classList.remove('is-arranging-row');
       st.bookEl.classList.remove('is-arranging-book');
+      st.bookEl.style.removeProperty('--arrange-drag-x');
+      clearNeighborShifts(st.allBooks);
       try { st.bookEl.releasePointerCapture?.(e.pointerId); } catch { /* ignore */ }
 
-      if (st.curOffset === st.startOffset && st.curNextOffset === st.nextStartOffset) return;
+      const movedOrder = st.targetSlot !== st.origIdx;
+      const significantMove = Math.abs(st.lastDx) > 6;
+      if (!movedOrder && !significantMove) return;
 
+      // Переставляем DOM-элемент прямо на месте (in-place) без перерисовки всего экрана — ноль моргания!
+      const refNode = st.others[st.targetSlot]?.el || null;
+      if (refNode) {
+        row.insertBefore(st.bookEl, refNode);
+      } else if (st.others.length > 0) {
+        const lastOther = st.others[st.others.length - 1].el;
+        lastOther.after(st.bookEl);
+      }
+
+      // Вычисляем свободный отступ (если книгу поставили на свободное пространство неполной полки)
+      const prevNeighbor = st.targetSlot > 0 ? st.others[st.targetSlot - 1] : null;
+      const curLeftEdge = (st.startCenterX - st.dragW / 2) + st.lastDx;
+      let freeGap = 0;
+      if (!movedOrder) {
+        const prevStartOffset = parseInt(st.bookEl.style.marginLeft, 10) || Number(cfg.bookOffsets?.[st.bookId] || 0);
+        freeGap = Math.max(0, Math.min(600, prevStartOffset + st.lastDx));
+      } else if (prevNeighbor) {
+        const rawGap = Math.round(curLeftEdge - prevNeighbor.right);
+        freeGap = rawGap > 14 ? Math.min(480, rawGap) : 0;
+      } else if (st.rowRect.width > 0) {
+        const rawGap = Math.round(curLeftEdge - (st.rowRect.left + 24));
+        freeGap = rawGap > 14 ? Math.min(480, rawGap) : 0;
+      }
+      st.bookEl.style.marginLeft = freeGap > 0 ? `${freeGap}px` : '';
+      st.bookEl.dataset.bookOffset = String(freeGap);
+
+      const newOrderIds = [...row.querySelectorAll('.shelf-book')].map((el) => el.dataset.bookId).filter(Boolean);
       const nextOffsets = { ...cfg.bookOffsets };
-      if (st.curOffset > 0) nextOffsets[st.bookId] = st.curOffset;
+      if (freeGap > 0) nextOffsets[st.bookId] = freeGap;
       else delete nextOffsets[st.bookId];
 
-      if (st.nextId) {
-        if (st.curNextOffset > 0) nextOffsets[st.nextId] = st.curNextOffset;
-        else delete nextOffsets[st.nextId];
+      const nextOverrides = {
+        ...cfg.shelfOverrides,
+        [shelfId]: {
+          ...(cfg.shelfOverrides[shelfId] || {}),
+          bookOrder: newOrderIds,
+        },
+      };
+
+      const nextCfg = {
+        ...cfg,
+        bookOffsets: nextOffsets,
+        shelfOverrides: nextOverrides,
+      };
+      if (cfg.grouping === 'manual') {
+        nextCfg.manualShelves = cfg.manualShelves.map((ms) => (
+          ms.id === shelfId ? { ...ms, bookIds: newOrderIds } : ms
+        ));
       }
-      await callbacks.onUpdateConfig?.({ ...cfg, bookOffsets: nextOffsets });
+
+      // Обновляем локальный cfg in-place и сохраняем тихо без полного перерендера экрана
+      cfg.bookOffsets = nextOffsets;
+      cfg.shelfOverrides = nextOverrides;
+      if (nextCfg.manualShelves) cfg.manualShelves = nextCfg.manualShelves;
+
+      if (typeof callbacks.onSaveConfigSilent === 'function') {
+        await callbacks.onSaveConfigSilent(nextCfg);
+      } else {
+        await callbacks.onUpdateConfig?.(nextCfg);
+      }
     };
 
     row.addEventListener('pointerup', finishDrag);
@@ -2081,10 +2213,11 @@ function bindShelfInteraction(container, books, shelves, cfg, assets, callbacks)
 // ═══════════════════════════════════════════════
 //  8. АНАТОМИЧЕСКАЯ 3D-КНИГА СО СРЕЗОМ СТРАНИЦ + ОБРАТНАЯ АНИМАЦИЯ НА ПОЛКУ
 // ═══════════════════════════════════════════════
-export function openBookShelfSizeModal(book, cfg, callbacks) {
+export function openBookShelfSizeModal(book, cfg, callbacks, currentShelf = null) {
   const curOv = cfg.bookSizeOverrides?.[book.id] || {};
   let heightPct = curOv.heightPct || 100;
   let widthPx = curOv.widthPx || 0;
+  const shelfBooks = Array.isArray(currentShelf?.books) ? currentShelf.books : [];
 
   const overlay = document.createElement('div');
   overlay.className = 'overlay';
@@ -2102,6 +2235,11 @@ export function openBookShelfSizeModal(book, cfg, callbacks) {
         <div class="form-group">
           <label>Высота книги относительно полки: <strong id="bsz-h-val">${heightPct}%</strong></label>
           <input type="range" id="bsz-h" min="70" max="140" step="2" value="${heightPct}"/>
+          ${shelfBooks.length > 1 ? `
+            <button type="button" id="bsz-match-shelf-height" class="btn-secondary btn-small mt-8" style="width:100%">
+              📐 Выровнять все книги на этой полке по высоте (${heightPct}%)
+            </button>
+          ` : ''}
         </div>
         <div class="form-group">
           <label>Толщина корешка: <strong id="bsz-w-val">${widthPx > 0 ? `${widthPx} px` : 'Авто (по фото корешка / стр.)'}</strong></label>
@@ -2124,6 +2262,7 @@ export function openBookShelfSizeModal(book, cfg, callbacks) {
 
   const hInp = overlay.querySelector('#bsz-h');
   const hVal = overlay.querySelector('#bsz-h-val');
+  const matchShelfBtn = overlay.querySelector('#bsz-match-shelf-height');
   const wInp = overlay.querySelector('#bsz-w');
   const wVal = overlay.querySelector('#bsz-w-val');
   const wAuto = overlay.querySelector('#bsz-w-auto');
@@ -2131,6 +2270,9 @@ export function openBookShelfSizeModal(book, cfg, callbacks) {
   const syncUi = () => {
     heightPct = Number(hInp.value) || 100;
     hVal.textContent = `${heightPct}%`;
+    if (matchShelfBtn) {
+      matchShelfBtn.textContent = `📐 Выровнять все книги на этой полке по высоте (${heightPct}%)`;
+    }
     wInp.disabled = wAuto.checked;
     if (wAuto.checked) {
       widthPx = 0;
@@ -2146,6 +2288,25 @@ export function openBookShelfSizeModal(book, cfg, callbacks) {
   wInp.addEventListener('input', syncUi);
   wAuto.addEventListener('change', syncUi);
   overlay.querySelector('.bsz-close').addEventListener('click', close);
+
+  matchShelfBtn?.addEventListener('click', async () => {
+    const nextOverrides = { ...cfg.bookSizeOverrides };
+    for (const b of shelfBooks) {
+      const prev = nextOverrides[b.id] || {};
+      const nextEntry = { ...prev };
+      if (heightPct !== 100) nextEntry.heightPct = heightPct;
+      else delete nextEntry.heightPct;
+      if (b.id === book.id) {
+        if (widthPx > 0) nextEntry.widthPx = widthPx;
+        else delete nextEntry.widthPx;
+      }
+      if (Object.keys(nextEntry).length > 0) nextOverrides[b.id] = nextEntry;
+      else delete nextOverrides[b.id];
+    }
+    await callbacks.onUpdateConfig?.({ ...cfg, bookSizeOverrides: nextOverrides });
+    close();
+    showToast(`📐 Все книги на полке (${shelfBooks.length} шт.) выровнены по высоте ${heightPct}%`, 'success');
+  });
 
   overlay.querySelector('#bsz-reset').addEventListener('click', async () => {
     const nextOverrides = { ...cfg.bookSizeOverrides };
@@ -2529,7 +2690,8 @@ export function openBookFlipPreview(book, shelves, cfg, assets, callbacks = {}, 
   overlay.querySelector('#sf-book-size')?.addEventListener('click', async () => {
     await flushDirtyEdgeBeforeClose();
     destroyOverlayImmediate();
-    openBookShelfSizeModal(book, cfg, callbacks);
+    const curShelf = (shelves || []).find((s) => Array.isArray(s.books) && s.books.some((b) => b.id === book.id)) || null;
+    openBookShelfSizeModal(book, cfg, callbacks, curShelf);
   });
   overlay.querySelector('#sf-spine-capture')?.addEventListener('click', async () => {
     const blob = await openSpineCaptureAndCropModal({ bookTitle: book.title });

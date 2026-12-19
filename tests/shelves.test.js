@@ -17,6 +17,7 @@ import {
   updateShelvesPerspective,
   measureRowOverflow,
   renderShelvesView,
+  openBookShelfSizeModal,
   openSpineCropEditor,
   saveShelfAssetBlob,
   setShelfArrangeMode,
@@ -518,5 +519,74 @@ describe('shelves.js & drawer UI — режим Полки (v3.9.15)', () => {
     expect(safe.shelves.extraShelves[0].link).toEqual({ type: 'tag', value: 'любимое' });
     expect(safe.shelves.hiddenShelves).toEqual(['series:__none__']);
     expect(safe).not.toHaveProperty('xkiroApiKey');
+  });
+
+  it('настройка размера книги: кнопка «Выровнять все книги на этой полке по высоте» задаёт единую высоту всем книгам полки, сохраняя индивидуальную толщину', async () => {
+    let savedCfg = null;
+    const cfg = ensureShelvesConfig({
+      bookSizeOverrides: { b2: { widthPx: 46 } },
+    });
+    const shelf = { id: 'series:Эпоха мёртвых', title: 'Серия: Эпоха мёртвых', books: [SAMPLE_BOOKS[0], SAMPLE_BOOKS[1]] };
+
+    openBookShelfSizeModal(SAMPLE_BOOKS[0], cfg, {
+      onUpdateConfig: async (next) => { savedCfg = next; },
+    }, shelf);
+
+    const hRange = document.querySelector('#bsz-h');
+    hRange.value = '118';
+    hRange.dispatchEvent(new Event('input'));
+
+    const matchBtn = document.querySelector('#bsz-match-shelf-height');
+    expect(matchBtn).not.toBeNull();
+    matchBtn.click();
+    await Promise.resolve();
+
+    expect(savedCfg.bookSizeOverrides.b1.heightPct).toBe(118);
+    expect(savedCfg.bookSizeOverrides.b2.heightPct).toBe(118);
+    expect(savedCfg.bookSizeOverrides.b2.widthPx).toBe(46);
+  });
+
+  it('перестановка книг в режиме «↔ Расставить»: перескок через соседние книги с расхождением соседей и тихое сохранение без моргания экрана', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    setShelfArrangeMode(true);
+    let silentCfg = null;
+    let fullRerenderCalled = false;
+
+    await renderShelvesView(host, SAMPLE_BOOKS, [], {
+      shelves: { grouping: 'series' },
+    }, {
+      onSaveConfigSilent: async (next) => { silentCfg = next; },
+      onUpdateConfig: async () => { fullRerenderCalled = true; },
+    });
+
+    const epohaRow = host.querySelector('[data-shelf-row="series:Эпоха мёртвых"]');
+    const b1El = epohaRow.querySelector('.shelf-book[data-book-id="b1"]');
+    const b2El = epohaRow.querySelector('.shelf-book[data-book-id="b2"]');
+
+    b1El.getBoundingClientRect = () => ({ left: 24, right: 56, width: 32, top: 68, bottom: 240, height: 172 });
+    b2El.getBoundingClientRect = () => ({ left: 57, right: 89, width: 32, top: 68, bottom: 240, height: 172 });
+    epohaRow.getBoundingClientRect = () => ({ left: 0, right: 390, width: 390, top: 0, bottom: 240, height: 240 });
+
+    // Перетаскиваем b1 вправо, перескакивая через b2 (dx = +70px)
+    b1El.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 40, clientY: 150 }));
+    epohaRow.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 110, clientY: 150 }));
+
+    // Соседняя книга b2 сдвинулась в сторону (--arrange-shift), освобождая место для b1
+    expect(parseFloat(b2El.style.getPropertyValue('--arrange-shift'))).toBeLessThan(0);
+
+    epohaRow.dispatchEvent(new MouseEvent('pointerup', { bubbles: true, clientX: 110, clientY: 150 }));
+    await Promise.resolve();
+
+    // Порядок книг в DOM обновился in-place на ['b2', 'b1'], сохранился тихо (БЕЗ полного перерендера и моргания экрана!)
+    const domOrder = [...epohaRow.querySelectorAll('.shelf-book')].map((el) => el.dataset.bookId);
+    expect(domOrder).toEqual(['b2', 'b1']);
+    expect(silentCfg?.shelfOverrides?.['series:Эпоха мёртвых']?.bookOrder).toEqual(['b2', 'b1']);
+    expect(fullRerenderCalled).toBe(false);
+  });
+
+  it('app.css: .topbar учитывает безопасную верхнюю зону iPhone (calc(var(--topbar-h) + env(safe-area-inset-top, 0px)))', () => {
+    const css = readFileSync(resolve(process.cwd(), 'app.css'), 'utf8');
+    expect(css).toContain('height: calc(var(--topbar-h) + env(safe-area-inset-top, 0px));');
   });
 });

@@ -1040,7 +1040,7 @@ export function sanitizeSettingsForExport(settings) {
     'defaultCurrency', 'showPriceInCards', 'showPriceInDetail', 'showPriceInStats',
     // 🆕 v3.9.1: настройки видимости продажи — переносятся через экспорт/импорт
     'showSaleInCards', 'showSaleInDetail', 'showSaleInStats',
-    'exchangeRates', 'ratesUpdated', 'ai', 'homeViewMode', 'shelves',
+    'exchangeRates', 'ratesUpdated', 'ai', 'aiUsage', 'homeViewMode', 'shelves',
   ];
   if (!settings || typeof settings !== 'object') return {};
   const out = {};
@@ -1109,8 +1109,79 @@ export async function exportAll() {
   };
 }
 
+export function isShelfAssetKey(key) {
+  if (typeof key !== 'string' || !key) return false;
+  return key === 'shelf_bg'
+    || key === 'shelf_bg_landscape'
+    || key === 'shelf_plank'
+    || key.startsWith('spine_')
+    || key.startsWith('shelf_decor_')
+    || key.startsWith('shelf_garland_');
+}
+
+export async function inspectIndexedDbCovers() {
+  const db = await openDB();
+  if (!db.objectStoreNames.contains('covers')) {
+    return {
+      bookCovers: { keys: [], bytes: 0 },
+      spines: { keys: [], bytes: 0 },
+      shelfBgAndPlank: { keys: [], bytes: 0 },
+      shelfDecorsAndGarlands: { keys: [], bytes: 0 },
+    };
+  }
+  const rows = await new Promise((resolve, reject) => {
+    const tx = db.transaction('covers', 'readonly');
+    const req = tx.objectStore('covers').getAll();
+    req.onsuccess = () => resolve(req.result || []);
+    req.onerror = () => reject(req.error || new Error('read covers failed'));
+    tx.onerror = () => reject(tx.error || new Error('read covers failed'));
+    tx.onabort = () => reject(tx.error || new Error('read covers aborted'));
+  });
+
+  const out = {
+    bookCovers: { keys: [], bytes: 0 },
+    spines: { keys: [], bytes: 0 },
+    shelfBgAndPlank: { keys: [], bytes: 0 },
+    shelfDecorsAndGarlands: { keys: [], bytes: 0 },
+  };
+  for (const row of rows) {
+    const key = row?.bookId;
+    if (typeof key !== 'string' || !key) continue;
+    const size = Number(row?.blob?.size) || 0;
+    if (key.startsWith('spine_')) {
+      out.spines.keys.push(key);
+      out.spines.bytes += size;
+    } else if (key === 'shelf_bg' || key === 'shelf_bg_landscape' || key === 'shelf_plank') {
+      out.shelfBgAndPlank.keys.push(key);
+      out.shelfBgAndPlank.bytes += size;
+    } else if (key.startsWith('shelf_decor_') || key.startsWith('shelf_garland_')) {
+      out.shelfDecorsAndGarlands.keys.push(key);
+      out.shelfDecorsAndGarlands.bytes += size;
+    } else {
+      out.bookCovers.keys.push(key);
+      out.bookCovers.bytes += size;
+    }
+  }
+  return out;
+}
+
+export async function deleteCoversByKeys(keys) {
+  const list = [...new Set((keys || []).filter((k) => typeof k === 'string' && k))];
+  if (list.length === 0) return 0;
+  const db = await openDB();
+  if (!db.objectStoreNames.contains('covers')) return 0;
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('covers', 'readwrite');
+    const store = tx.objectStore('covers');
+    for (const k of list) store.delete(k);
+    tx.oncomplete = () => resolve(list.length);
+    tx.onerror = () => reject(tx.error || new Error('delete covers failed'));
+    tx.onabort = () => reject(tx.error || new Error('delete covers aborted'));
+  });
+}
+
 // ═══════════════════════════════════════════════
-//  🆕 13. ИМПОРТ = СИНХРОНИЗАЦИЯ (v3.8.5)
+//  🆕 13. ИМПОРТ = СИНХРОНИЗАЦИЯ (v3.8.5+)
 // ═══════════════════════════════════════════════
 //  🆕 P1-6: импорт АТОМАРЕН и полностью валидируется ДО записи.
 //    — schema/type/size/ID/URL/reference валидация (throw при сбое);
@@ -1231,20 +1302,36 @@ export async function importAll(data) {
   const storeNames = ['books', 'covers', 'collections', 'challenges', 'tags', 'settings']
     .filter(name => db.objectStoreNames.contains(name));
 
-  // Обложки: для новых книг (P1-3) + для существующих БЕЗ локальной
-  // обложки (v3.9.1 §16: «отсутствующая локальная обложка дополняется
-  // импортированной»; существующая хорошая обложка НЕ затирается).
+  // Обложки книг + ВСЕ ассеты полок (корешки spine_*, фоны shelf_bg*, текстура shelf_plank, декор shelf_decor_*, гирлянды shelf_garland_*):
+  // — для новых книг и существующих книг без локальной обложки/корешка;
+  // — существующие хорошие обложки книг не затираются (P1-3), а медиа полок (фоны/текстуры/декор/гирлянды/корешки) переносятся полностью!
   const coversToPut = [];
+  let addedCovers = 0;
+  let addedShelfAssets = 0;
+
   if (storeNames.includes('covers')) {
-    const coversByBook = new Map();
+    const coversByKey = new Map();
     for (const c of rawCovers) {
-      if (c && typeof c.bookId === 'string' && typeof c.base64 === 'string' && !coversByBook.has(c.bookId)) {
-        coversByBook.set(c.bookId, c);
+      if (c && typeof c.bookId === 'string' && typeof c.base64 === 'string' && !coversByKey.has(c.bookId)) {
+        coversByKey.set(c.bookId, c);
       }
     }
-    // локальные Blob-обложки существующих книг (ключ bookId → наличие)
-    // 🆕 v3.9.1: множество ТОЛЬКО bookId с реальной обложкой в store,
-    // чтобы книга существующая, но БЕЗ обложки, дополнялась из импорта.
+
+    // Карта перепривязки ID книг, если книга совпала по ISBN с уже существующей локальной книгой
+    const importedIdToLocalId = new Map();
+    for (const b of data.books) {
+      if (bookIds.has(b.id)) {
+        importedIdToLocalId.set(b.id, b.id);
+      } else {
+        const isbn = cleanIsbnKey(b.isbn);
+        if (isbn && booksByIsbn.has(isbn)) {
+          importedIdToLocalId.set(b.id, booksByIsbn.get(isbn));
+        } else {
+          importedIdToLocalId.set(b.id, b.id);
+        }
+      }
+    }
+
     const existingCoverKeys = new Set();
     const coversStore = await new Promise((resolve, reject) => {
       const tx = db.transaction('covers', 'readonly');
@@ -1255,16 +1342,51 @@ export async function importAll(data) {
       tx.onabort = () => reject(tx.error || new Error('read covers keys aborted'));
     });
     for (const key of coversStore) existingCoverKeys.add(key);
-    const needsCover = (bookId) => existingCoverKeys.has(bookId) ? null : coversByBook.get(bookId);
-    for (const book of [...booksToPut, ...data.books]) {
-      const coverData = needsCover(book.id);
-      if (!coverData) continue;
+
+    const queuedKeys = new Set();
+    const queueCoverRecord = (targetKey, coverData, { allowOverwrite = false, isShelfAsset = false } = {}) => {
+      if (!targetKey || !coverData || queuedKeys.has(targetKey)) return;
+      if (!allowOverwrite && existingCoverKeys.has(targetKey)) return;
       try {
         const blob = base64ToBlob(coverData.base64, coverData.mime || 'image/jpeg');
-        if (isValidCoverBlob(blob)) coversToPut.push({ bookId: book.id, blob, savedAt: coverData.savedAt || Date.now() });
-      } catch { /* повреждённый base64 — обложку пропускаем */ }
+        if (isValidCoverBlob(blob)) {
+          queuedKeys.add(targetKey);
+          coversToPut.push({ bookId: targetKey, blob, savedAt: coverData.savedAt || Date.now() });
+          if (isShelfAsset) addedShelfAssets++;
+          else addedCovers++;
+        }
+      } catch { /* повреждённый base64 — пропускаем */ }
+    };
+
+    // 1) Локальные обложки книг (существующие не затираются — P1-3)
+    for (const book of data.books) {
+      const localId = importedIdToLocalId.get(book.id) || book.id;
+      queueCoverRecord(localId, coversByKey.get(book.id), { allowOverwrite: false, isShelfAsset: false });
+    }
+
+    // 2) Все ассеты полок: корешки (spine_*), фоны (shelf_bg, shelf_bg_landscape), доски (shelf_plank), декор и гирлянды
+    const hasImportedShelves = Boolean(importedSettings.shelves && typeof importedSettings.shelves === 'object');
+    for (const [rawKey, coverData] of coversByKey.entries()) {
+      if (!isShelfAssetKey(rawKey)) continue;
+      if (rawKey.startsWith('spine_')) {
+        const srcBookId = rawKey.slice('spine_'.length);
+        const localBookId = importedIdToLocalId.get(srcBookId) || srcBookId;
+        if (!knownBookIds.has(localBookId)) continue;
+        queueCoverRecord(`spine_${localBookId}`, coverData, { allowOverwrite: false, isShelfAsset: true });
+      } else {
+        const isReplaceableThemeAsset = rawKey === 'shelf_bg' || rawKey === 'shelf_bg_landscape' || rawKey === 'shelf_plank';
+        queueCoverRecord(rawKey, coverData, {
+          allowOverwrite: isReplaceableThemeAsset && hasImportedShelves,
+          isShelfAsset: true,
+        });
+      }
     }
   }
+
+  Object.defineProperties(summary, {
+    addedCovers: { value: addedCovers, enumerable: false },
+    addedShelfAssets: { value: addedShelfAssets, enumerable: false },
+  });
 
   return new Promise((resolve, reject) => {
     const tx = db.transaction(storeNames, 'readwrite');

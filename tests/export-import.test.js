@@ -22,7 +22,8 @@ import 'fake-indexeddb/auto';
 import { beforeEach, describe, it, expect } from 'vitest';
 import {
   exportAll, importAll, saveCover, getCover, isValidCoverBlob,
-  loadBooks, putBook, openDB,
+  loadBooks, putBook, openDB, saveSettings, loadCovers,
+  inspectIndexedDbCovers, deleteCoversByKeys,
 } from '../db.js';
 
 const MIME = 'image/jpeg';
@@ -192,5 +193,61 @@ describe('P1-3: importAll() — восстановление Blob-обложек
     expect(book.coverUrl).toBe('http://example.com/x.jpg');
     expect(book.cover).toBe('http://example.com/x.jpg');
     expect(await getCover('bk10')).toBeNull();
+  });
+
+  it('v3.9.16: экспорт/импорт полностью переносит фото корешков (spine_*), фоны полок, текстуру доски, свой декор и гирлянды', async () => {
+    await putBook({ id: 'bk_shelf1', title: 'Книга с корешком', author: 'Автор', isbn: '9785041111111' });
+    await saveCover('bk_shelf1', makeJpegBlob(1024));
+    await saveCover('spine_bk_shelf1', makeJpegBlob(1536));
+    await saveCover('shelf_bg', makeJpegBlob(2048));
+    await saveCover('shelf_bg_landscape', makeJpegBlob(2048));
+    await saveCover('shelf_plank', makeJpegBlob(1200));
+    await saveCover('shelf_decor_d1', makeJpegBlob(900));
+    await saveCover('shelf_garland_g1', makeJpegBlob(850));
+    await saveSettings({
+      homeViewMode: 'shelves',
+      shelves: { background: 'custom', plankStyle: 'custom', bookEdgeColors: { bk_shelf1: '#d9ad4b' } },
+    });
+
+    const backup = await exportAll();
+    const expectedKeys = [
+      'bk_shelf1', 'spine_bk_shelf1', 'shelf_bg', 'shelf_bg_landscape',
+      'shelf_plank', 'shelf_decor_d1', 'shelf_garland_g1',
+    ];
+    expect(backup.covers.map((c) => c.bookId)).toEqual(expect.arrayContaining(expectedKeys));
+
+    // Очищаем базу (как при переносе на новое устройство) и импортируем
+    await clearDB();
+    const res = await importAll(backup);
+    expect(res.addedBooks).toBe(1);
+    expect(res.addedCovers).toBe(1);
+    expect(res.addedShelfAssets).toBe(6);
+
+    const restored = await loadCovers(expectedKeys);
+    for (const k of expectedKeys) {
+      expect(restored.has(k)).toBe(true);
+      expect(isValidCoverBlob(restored.get(k))).toBe(true);
+    }
+  });
+
+  it('v3.9.16: выборочная очистка IndexedDB-кешей разделяет категории с точным размером и удаляет только выбранную', async () => {
+    await saveCover('bk_keep', makeJpegBlob(1000));
+    await saveCover('spine_bk_del', makeJpegBlob(1600));
+    await saveCover('shelf_bg', makeJpegBlob(2200));
+    await saveCover('shelf_decor_x', makeJpegBlob(900));
+
+    const inspected = await inspectIndexedDbCovers();
+    expect(inspected.bookCovers.keys).toContain('bk_keep');
+    expect(inspected.spines.keys).toContain('spine_bk_del');
+    expect(inspected.shelfBgAndPlank.keys).toContain('shelf_bg');
+    expect(inspected.shelfDecorsAndGarlands.keys).toContain('shelf_decor_x');
+    expect(inspected.spines.bytes).toBe(1600);
+
+    await deleteCoversByKeys(inspected.spines.keys);
+    const after = await inspectIndexedDbCovers();
+    expect(after.spines.keys).toHaveLength(0);
+    expect(after.bookCovers.keys).toContain('bk_keep');
+    expect(after.shelfBgAndPlank.keys).toContain('shelf_bg');
+    expect(after.shelfDecorsAndGarlands.keys).toContain('shelf_decor_x');
   });
 });
