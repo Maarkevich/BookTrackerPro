@@ -2880,6 +2880,7 @@ details summary:hover { color: var(--accent); }
   padding: 16px;
 }
 .shelf-flip-card {
+  position: relative;
   width: min(92vw, 372px);
   background: transparent;
   border: 1px solid transparent;
@@ -2896,6 +2897,29 @@ details summary:hover { color: var(--accent); }
   background: var(--bg-card);
   border-color: var(--border);
   box-shadow: 0 24px 52px rgba(0, 0, 0, 0.8);
+}
+.shelf-flip-close-top {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 6;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--text-secondary);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .34s ease, background .15s, color .15s, transform .15s;
+}
+.shelf-flip-card.is-ui-visible .shelf-flip-close-top {
+  opacity: 1;
+  pointer-events: auto;
+}
+.shelf-flip-close-top:hover {
+  background: var(--accent-dim);
+  color: var(--accent);
 }
 .shelf-flip-3d-viewport {
   display: flex;
@@ -3206,6 +3230,16 @@ details summary:hover { color: var(--accent); }
   gap: 6px;
   margin-top: 8px;
 }
+.shelf-flip-tags {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+.shelf-flip-tag-chip {
+  cursor: pointer;
+}
 .shelf-flip-actions {
   display: flex;
   flex-direction: column;
@@ -3389,6 +3423,15 @@ details summary:hover { color: var(--accent); }
   cursor: move;
   touch-action: none;
 }
+.spine-crop-box.is-grid-visible::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image:
+    linear-gradient(90deg, transparent 33%, rgba(255, 240, 190, 0.28) 33%, rgba(255, 240, 190, 0.28) 34%, transparent 34%, transparent 66%, rgba(255, 240, 190, 0.28) 66%, rgba(255, 240, 190, 0.28) 67%, transparent 67%),
+    linear-gradient(180deg, transparent 25%, rgba(255, 240, 190, 0.18) 25%, rgba(255, 240, 190, 0.18) 25.6%, transparent 25.6%, transparent 50%, rgba(255, 240, 190, 0.22) 50%, rgba(255, 240, 190, 0.22) 50.6%, transparent 50.6%, transparent 75%, rgba(255, 240, 190, 0.18) 75%, rgba(255, 240, 190, 0.18) 75.6%, transparent 75.6%);
+}
 .sc-handle {
   position: absolute;
   width: 22px;
@@ -3402,6 +3445,60 @@ details summary:hover { color: var(--accent); }
 .sc-handle[data-h="tr"] { top: -11px; right: -11px; cursor: nesw-resize; }
 .sc-handle[data-h="bl"] { bottom: -11px; left: -11px; cursor: nesw-resize; }
 .sc-handle[data-h="br"] { bottom: -11px; right: -11px; cursor: nwse-resize; }
+.sc-handle.sc-handle-side {
+  top: 50%;
+  width: 16px;
+  height: 28px;
+  border-radius: 999px;
+  transform: translateY(-50%);
+  cursor: ew-resize;
+}
+.sc-handle.sc-handle-side[data-h="l"] { left: -9px; }
+.sc-handle.sc-handle-side[data-h="r"] { right: -9px; }
+.sc-handle.sc-handle-tb {
+  left: 50%;
+  width: 26px;
+  height: 14px;
+  border-radius: 999px;
+  transform: translateX(-50%);
+  cursor: ns-resize;
+}
+.sc-handle.sc-handle-tb[data-h="t"] { top: -8px; }
+.sc-handle.sc-handle-tb[data-h="b"] { bottom: -8px; }
+
+.sc-tilt-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-primary);
+  font-size: .78rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+.sc-tilt-btn.active,
+.sc-tilt-btn.has-tilt {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-dim);
+}
+.spine-tilt-panel {
+  padding: 8px 16px 4px;
+  background: #0f0c0a;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+.spine-tilt-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.spine-tilt-controls input[type="range"] {
+  flex: 1;
+  accent-color: var(--accent);
+}
 .spine-crop-actions {
   display: flex;
   gap: 12px;

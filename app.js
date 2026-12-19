@@ -1274,6 +1274,8 @@ function renderBooksTab() {
         <select id="home-shelf-grouping" class="home-shelf-select" aria-label="Сортировка полок">
           <option value="series" ${shelfCfg.grouping === 'series' ? 'selected' : ''}>По сериям</option>
           <option value="collections" ${shelfCfg.grouping === 'collections' ? 'selected' : ''}>По подборкам</option>
+          <option value="tags" ${shelfCfg.grouping === 'tags' ? 'selected' : ''}>По тегам</option>
+          <option value="genres" ${shelfCfg.grouping === 'genres' ? 'selected' : ''}>По жанрам</option>
           <option value="manual" ${shelfCfg.grouping === 'manual' ? 'selected' : ''}>Вручную</option>
         </select>
         <button type="button" id="home-shelf-settings" class="icon-btn home-shelf-gear" aria-label="Настройка полок" title="Настройка полок">
@@ -1328,6 +1330,12 @@ function renderBooksTab() {
   mc.appendChild(listHost);
   if (homeMode === 'shelves') {
     renderShelvesView(listHost, books, S.collections, S.settings, {
+      allLibraryBooks: S.books,
+      tags: S.tags,
+      onFilterTag: (tagName) => {
+        S.activeFilter = { type: 'tag', value: tagName };
+        renderBooksTab();
+      },
       onOpenBook: (id) => openBookDetail(id),
       onUpdateConfig: updateShelvesConfig,
       onSaveConfigSilent: async (nextCfg) => {
@@ -5724,7 +5732,7 @@ function renderSettingsTab() {
     </div>
     <div class="settings-section">
       <h3>${icon('gear', 15)} О приложении</h3>
-      <p class="hint">Book Tracker Pro v3.9.14 · Трекер книг для бук-блогера · Работает оффлайн</p>
+      <p class="hint">Book Tracker Pro v3.9.15 · Трекер книг для бук-блогера · Работает оффлайн</p>
     </div>
   `;
 

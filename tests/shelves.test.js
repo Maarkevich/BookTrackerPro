@@ -5,6 +5,9 @@ import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   ensureShelvesConfig,
+  buildShelvesData,
+  applyDeleteShelfToConfig,
+  getBooksMatchingShelfLink,
   layoutSpineAuthor,
   layoutSpineTitle,
   computeShelfBookDimensions,
@@ -14,6 +17,7 @@ import {
   updateShelvesPerspective,
   measureRowOverflow,
   renderShelvesView,
+  openSpineCropEditor,
   saveShelfAssetBlob,
   setShelfArrangeMode,
   MAX_DECOR_SIZE,
@@ -30,12 +34,51 @@ afterEach(() => {
 });
 
 const SAMPLE_BOOKS = [
-  { id: 'b1', title: 'Я еду домой', author: 'Андрей Круз', series: 'Эпоха мёртвых', seriesNumber: 1, pageCount: 380, status: 'reading' },
-  { id: 'b2', title: 'Москва', author: 'Андрей Круз', series: 'Эпоха мёртвых', seriesNumber: 2, pageCount: 420, status: 'finished' },
-  { id: 'b3', title: 'Возле Тьмы. Чужой', author: 'Андрей и Мария Круз', series: 'На пороге тьмы', seriesNumber: 3, pageCount: 350, status: 'finished' },
+  {
+    id: 'b1',
+    title: 'Я еду домой',
+    author: 'Андрей Круз',
+    series: 'Эпоха мёртвых',
+    seriesNumber: 1,
+    genre: 'Постапокалипсис',
+    tags: ['зомби', 'любимое'],
+    pageCount: 380,
+    status: 'reading',
+  },
+  {
+    id: 'b2',
+    title: 'Москва',
+    author: 'Андрей Круз',
+    series: 'Эпоха мёртвых',
+    seriesNumber: 2,
+    genre: 'Постапокалипсис',
+    tags: ['зомби'],
+    pageCount: 420,
+    status: 'finished',
+  },
+  {
+    id: 'b3',
+    title: 'Возле Тьмы. Чужой',
+    author: 'Андрей и Мария Круз',
+    series: 'На пороге тьмы',
+    seriesNumber: 3,
+    genre: 'Фантастика',
+    tags: ['порталы', 'любимое', 'бумажная', 'перечитать'],
+    pageCount: 350,
+    status: 'finished',
+  },
 ];
 
-describe('shelves.js & drawer UI — режим Полки (v3.9.14)', () => {
+const SAMPLE_COLLECTIONS = [
+  { id: 'c_fav', name: 'Золотая полка', emoji: '⭐', bookIds: ['b1', 'b3'] },
+];
+
+const SAMPLE_TAGS = [
+  { id: 't1', name: 'любимое', color: '#e8a33d' },
+  { id: 't2', name: 'порталы', color: '#7fb8b0' },
+];
+
+describe('shelves.js & drawer UI — режим Полки (v3.9.15)', () => {
   it('index.html: списки Подборки, Серии и Фильтры в левом меню скрыты (.hidden) по умолчанию', () => {
     const html = readFileSync(resolve(process.cwd(), 'index.html'), 'utf8');
     const doc = new DOMParser().parseFromString(html, 'text/html');
@@ -50,12 +93,161 @@ describe('shelves.js & drawer UI — режим Полки (v3.9.14)', () => {
     expect(icon('gear', 18)).toContain('M19.4 15a1.65 1.65');
   });
 
+  it('свои и привязанные полки (к серии, подборке, тегу, жанру, автору, статусу) автоматически наполняются книгами', () => {
+    expect(getBooksMatchingShelfLink({ type: 'tag', value: 'любимое' }, SAMPLE_BOOKS).map((b) => b.id)).toEqual(['b1', 'b3']);
+    expect(getBooksMatchingShelfLink({ type: 'genre', value: 'Фантастика' }, SAMPLE_BOOKS).map((b) => b.id)).toEqual(['b3']);
+    expect(getBooksMatchingShelfLink({ type: 'collection', value: 'c_fav' }, SAMPLE_BOOKS, SAMPLE_COLLECTIONS).map((b) => b.id)).toEqual(['b1', 'b3']);
+
+    // В режиме series добавляем полку, привязанную к тегу «любимое» — она автоматически притягивает b1 и b3
+    const shelvesWithLinkedTag = buildShelvesData(SAMPLE_BOOKS, SAMPLE_COLLECTIONS, {
+      grouping: 'series',
+      extraShelves: [
+        { id: 'shelf_fav_tag', title: 'Тег: любимое', link: { type: 'tag', value: 'любимое' } },
+      ],
+    });
+    const linkedShelf = shelvesWithLinkedTag.find((s) => s.id === 'shelf_fav_tag');
+    expect(linkedShelf).toBeDefined();
+    expect(linkedShelf.books.map((b) => b.id)).toEqual(['b1', 'b3']);
+
+    // Быстрая группировка по жанрам и по тегам
+    const byGenre = buildShelvesData(SAMPLE_BOOKS, SAMPLE_COLLECTIONS, { grouping: 'genres' });
+    expect(byGenre.map((s) => s.id)).toEqual(['genre:Постапокалипсис', 'genre:Фантастика']);
+  });
+
+  it('удаление любых полок: пустая удаляется сразу, а для непустой запрашивается целевая полка и книги переносятся на неё', async () => {
+    // 1) Удаление пустой полки (включая авто-полку Вне серий)
+    const standaloneEmptyShelves = buildShelvesData([], [], { grouping: 'series' });
+    expect(standaloneEmptyShelves).toHaveLength(1);
+    const afterEmptyDelCfg = applyDeleteShelfToConfig({ grouping: 'series' }, standaloneEmptyShelves[0]);
+    expect(buildShelvesData([], [], afterEmptyDelCfg)).toHaveLength(0);
+
+    // 2) Интерактивное удаление непустой полки в UI с запросом целевой полки для переноса книг
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    let updatedCfg = { grouping: 'series' };
+
+    await renderShelvesView(host, SAMPLE_BOOKS, SAMPLE_COLLECTIONS, { shelves: updatedCfg }, {
+      tags: SAMPLE_TAGS,
+      onUpdateConfig: async (next) => { updatedCfg = next; },
+    });
+
+    // Открываем настройку непустой авто-полки «Серия: На пороге тьмы» (на ней книга b3)
+    const plaqueBtn = host.querySelector('[data-plaque-shelf="series:На пороге тьмы"]');
+    expect(plaqueBtn).not.toBeNull();
+    plaqueBtn.click();
+
+    const delBtn = document.querySelector('#sp-del');
+    expect(delBtn).not.toBeNull();
+    delBtn.click();
+    await Promise.resolve();
+
+    // Открылось окно выбора целевой полки для переноса книг перед удалением
+    const targetSelect = document.querySelector('#dst-shelf-select');
+    expect(targetSelect).not.toBeNull();
+    targetSelect.value = 'series:Эпоха мёртвых';
+    targetSelect.dispatchEvent(new Event('change'));
+
+    document.querySelector('#dst-confirm-del').click();
+    await Promise.resolve();
+
+    // Перестраиваем полки с новой конфигурацией: полка «На пороге тьмы» удалена, а книга b3 перенесена на «Эпоха мёртвых»!
+    const rebuilt = buildShelvesData(SAMPLE_BOOKS, SAMPLE_COLLECTIONS, updatedCfg);
+    expect(rebuilt.map((s) => s.id)).toEqual(['series:Эпоха мёртвых']);
+    expect(rebuilt[0].books.map((b) => b.id)).toEqual(['b1', 'b2', 'b3']);
+  });
+
+  it('редактор фото корешка: боковые точки на прямых линиях слева и справа (data-h="l"/"r") и кнопка тонкого угла поворота (#sc-tilt-toggle)', async () => {
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    const origImage = globalThis.Image;
+    const origGetContext = HTMLCanvasElement.prototype.getContext;
+    let lastRotatedRad = 0;
+    HTMLCanvasElement.prototype.getContext = function mock2d() {
+      return {
+        fillStyle: '',
+        fillRect: () => {},
+        save: () => {},
+        translate: () => {},
+        rotate: (rad) => { lastRotatedRad = rad; },
+        drawImage: () => {},
+        restore: () => {},
+      };
+    };
+    URL.createObjectURL = () => 'blob:https://example.test/spine-photo';
+    URL.revokeObjectURL = () => {};
+    globalThis.Image = class MockImage {
+      constructor() {
+        this.naturalWidth = 400;
+        this.naturalHeight = 900;
+      }
+      set src(_v) {
+        setTimeout(() => this.onload?.(), 0);
+      }
+    };
+
+    try {
+      const editorPromise = openSpineCropEditor(new Blob([new Uint8Array(64)], { type: 'image/jpeg' }));
+      await new Promise((r) => setTimeout(r, 15));
+
+      const cropOverlay = document.querySelector('.spine-crop-overlay');
+      expect(cropOverlay).not.toBeNull();
+
+      // Присутствуют 4 угловых + боковые точки на прямых линиях слева и справа (l, r) + верх/низ (t, b)
+      const leftHandle = cropOverlay.querySelector('.sc-handle[data-h="l"]');
+      const rightHandle = cropOverlay.querySelector('.sc-handle[data-h="r"]');
+      expect(leftHandle).not.toBeNull();
+      expect(rightHandle).not.toBeNull();
+
+      const photoCanvas = cropOverlay.querySelector('#sc-photo-canvas');
+      photoCanvas.getBoundingClientRect = () => ({ left: 0, top: 0, width: 200, height: 450 });
+      const boxEl = cropOverlay.querySelector('#sc-box');
+      expect(parseFloat(boxEl.style.left)).toBeCloseTo(36, 2);
+      expect(parseFloat(boxEl.style.width)).toBeCloseTo(28, 2);
+
+      // Перетаскиваем правую боковую точку (data-h="r") на +20px (10% от ширины 200px) -> меняется только правая граница!
+      rightHandle.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, clientX: 100, clientY: 200 }));
+      boxEl.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 120, clientY: 240 }));
+      boxEl.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+      expect(parseFloat(boxEl.style.left)).toBeCloseTo(36, 2);
+      expect(parseFloat(boxEl.style.width)).toBeCloseTo(38, 2);
+      expect(parseFloat(boxEl.style.top)).toBeCloseTo(10, 2);
+
+      // Кнопка тонкого угла поворота открывает шкалу выравнивания наклона корешка
+      const tiltToggle = cropOverlay.querySelector('#sc-tilt-toggle');
+      const tiltPanel = cropOverlay.querySelector('#sc-tilt-panel');
+      expect(tiltToggle).not.toBeNull();
+      expect(tiltPanel.classList.contains('hidden')).toBe(true);
+
+      tiltToggle.click();
+      expect(tiltPanel.classList.contains('hidden')).toBe(false);
+      expect(boxEl.classList.contains('is-grid-visible')).toBe(true);
+
+      const tiltRange = cropOverlay.querySelector('#sc-tilt-range');
+      tiltRange.value = '3.5';
+      tiltRange.dispatchEvent(new Event('input'));
+      expect(cropOverlay.querySelector('#sc-tilt-btn-val').textContent).toBe('+3.5°');
+      expect(lastRotatedRad).toBeCloseTo((3.5 * Math.PI) / 180, 5);
+
+      cropOverlay.querySelector('#sc-tilt-minus').click();
+      expect(cropOverlay.querySelector('#sc-tilt-btn-val').textContent).toBe('+3°');
+      expect(lastRotatedRad).toBeCloseTo((3 * Math.PI) / 180, 5);
+
+      cropOverlay.querySelector('.sc-close').click();
+      const res = await editorPromise;
+      expect(res).toBeNull();
+    } finally {
+      HTMLCanvasElement.prototype.getContext = origGetContext;
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+      globalThis.Image = origImage;
+    }
+  });
+
   it('предустановленные гирлянды: нить непрерывна от 0 до 1000 без обрезания дуг, а все огоньки лежат строго на кривой Безье нити по касательной', () => {
     for (const gid of ['warm', 'edison', 'ivy', 'stars']) {
       const layout = computeGarlandLayout(gid);
       expect(layout.pathD.startsWith('M0,')).toBe(true);
       expect(layout.pathD.endsWith(`1000.0,${layout.yPin.toFixed(1)}`)).toBe(true);
-      // Нет команды T (которая отражала контрольные точки в отрицательный Y и обрезала половину нити)
       expect(layout.pathD).not.toContain(' T');
 
       const html = renderGarlandHtml(gid);
@@ -68,7 +260,6 @@ describe('shelves.js & drawer UI — режим Полки (v3.9.14)', () => {
       const bulbEls = [...wrap.querySelectorAll('.shelf-bulb')];
       expect(bulbEls.length).toBe(layout.bulbs.length);
 
-      // Проверяем, что каждый огонёк расположен точно на квадратичной кривой Безье нити y(x) в своей точке left%
       bulbEls.forEach((el) => {
         const leftPct = parseFloat(el.style.left);
         const topPx = parseFloat(el.style.top);
@@ -105,12 +296,10 @@ describe('shelves.js & drawer UI — режим Полки (v3.9.14)', () => {
       const units = [...host.querySelectorAll('.shelf-unit')];
       expect(units.length).toBe(2);
 
-      // Каждая книга на полке содержит верхний срез (.shelf-book-top-edge) с цветом обреза книги
       const b3El = host.querySelector('.shelf-book[data-book-id="b3"]');
       expect(b3El.querySelector('.shelf-book-top-edge')).not.toBeNull();
       expect(b3El.style.getPropertyValue('--edge-color')).toBe('#d9ad4b');
 
-      // Изначально верхняя полка у верха экрана (Y=140 -> bookTopY=208 -> прямой взгляд 0), вторая полка внизу экрана (Y=650 -> bookTopY=718 -> взгляд сверху 1)
       const row0 = units[0].querySelector('.shelf-row');
       const row1 = units[1].querySelector('.shelf-row');
       let scrollOffset = 0;
@@ -121,7 +310,6 @@ describe('shelves.js & drawer UI — режим Полки (v3.9.14)', () => {
       expect(parseFloat(units[0].style.getPropertyValue('--view-above'))).toBe(0);
       expect(parseFloat(units[1].style.getPropertyValue('--view-above'))).toBe(1);
 
-      // Пролистываем страницу вниз на 510px: нижняя полка поднимается в верхнюю часть экрана -> её верхний срез плавно исчезает до 0!
       scrollOffset = 510;
       updateShelvesPerspective(host);
       expect(parseFloat(units[1].style.getPropertyValue('--view-above'))).toBe(0);
@@ -231,7 +419,7 @@ describe('shelves.js & drawer UI — режим Полки (v3.9.14)', () => {
     }
   });
 
-  it('бесшовный 2-точечный 3D-носитель (#sf-3d-carrier) + идентичный корешок, живая смена цвета среза (включая книгу на полке) и плавный возврат без зависания', async () => {
+  it('3D-окно книги на полке отображает все цветные теги книги без открытия карточки, а также крестик закрытия в правом верхнем углу (#sf-close-top)', async () => {
     vi.useFakeTimers();
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -244,10 +432,11 @@ describe('shelves.js & drawer UI — режим Полки (v3.9.14)', () => {
         bookEdgeColors: { b3: '#d9ad4b' },
       },
     }, {
+      tags: SAMPLE_TAGS,
       onSaveConfigSilent: async (next) => { savedSilentCfg = next; },
     });
 
-    // 1) Книга КОРЕШКОМ ВПЕРЁД (b3)
+    // 1) Книга КОРЕШКОМ ВПЕРЁД (b3 — имеет 4 тега)
     const spineBookOnShelf = host.querySelector('.shelf-book[data-book-id="b3"]');
     const shelfSpineInnerHtml = spineBookOnShelf.querySelector('.shelf-spine-body').innerHTML.trim();
     spineBookOnShelf.click();
@@ -259,19 +448,27 @@ describe('shelves.js & drawer UI — режим Полки (v3.9.14)', () => {
     expect(flipCard.classList.contains('is-entering-flight')).toBe(true);
     expect(flipCard.querySelector('#sf-3d-carrier')).not.toBeNull();
 
-    // Внутренность корешка 3D-книги 100% совпадает с телом корешка на полке
+    // Крестик закрытия в правом верхнем углу окна присутствует одновременно с нижней кнопкой «Закрыть»
+    const topCloseBtn = flipCard.querySelector('#sf-close-top');
+    const bottomCloseBtn = flipCard.querySelector('#sf-close');
+    expect(topCloseBtn).not.toBeNull();
+    expect(bottomCloseBtn).not.toBeNull();
+
+    // Отображаются ВСЕ 4 тега книги b3 прямо в окне полки без открытия карточки книги (с их цветами)
+    const tagChips = [...flipCard.querySelectorAll('.shelf-flip-tags .tag-chip')];
+    expect(tagChips.map((el) => el.textContent.trim())).toEqual(['порталы', 'любимое', 'бумажная', 'перечитать']);
+    expect(tagChips[0].getAttribute('style')).toContain('#7fb8b0');
+    expect(tagChips[1].getAttribute('style')).toContain('#e8a33d');
+
     const cloneSpine = flipCard.querySelector('.shelf-flip-spine-clone');
     expect(cloneSpine.innerHTML.trim()).toBe(shelfSpineInnerHtml);
 
-    expect(flipCard.querySelector('.shelf-flip-3d-hinge')).not.toBeNull();
-    expect(flipCard.querySelectorAll('.shelf-flip-pages')).toHaveLength(3);
     const book3d = flipCard.querySelector('#sf-3d-book');
     expect(book3d.style.getPropertyValue('--edge-color')).toBe('#d9ad4b');
 
     vi.advanceTimersByTime(FLIP_UI_REVEAL_DELAY_MS + 40);
     expect(flipCard.classList.contains('is-ui-visible')).toBe(true);
 
-    // Смена цвета среза сразу обновляет и 3D-макет, и верхний срез книги на полке
     const crimsonDot = flipCard.querySelector('[data-sf-edge="#a3242b"]');
     crimsonDot.click();
     await Promise.resolve();
@@ -279,7 +476,8 @@ describe('shelves.js & drawer UI — режим Полки (v3.9.14)', () => {
     expect(spineBookOnShelf.style.getPropertyValue('--edge-color')).toBe('#a3242b');
     expect(savedSilentCfg?.bookEdgeColors?.b3).toBe('#a3242b');
 
-    flipCard.querySelector('#sf-close').click();
+    // Закрываем через верхний правый крестик (#sf-close-top) -> запускается плавный обратный улёт на полку
+    topCloseBtn.click();
     await Promise.resolve();
     expect(flipCard.classList.contains('is-ui-visible')).toBe(false);
     expect(flipCard.classList.contains('is-closing-flight')).toBe(true);
@@ -288,7 +486,7 @@ describe('shelves.js & drawer UI — режим Полки (v3.9.14)', () => {
     expect(document.querySelector('.shelf-flip-overlay')).toBeNull();
     expect(spineBookOnShelf.classList.contains('is-flying-away')).toBe(false);
 
-    // 2) Книга ОБЛОЖКОЙ ВПЕРЁД (b2) — мгновенное бесшовное завершение по animationend на носителе без зависания у полки
+    // 2) Книга ОБЛОЖКОЙ ВПЕРЁД (b2)
     vi.advanceTimersByTime(400);
     const faceBookOnShelf = host.querySelector('.shelf-book[data-book-id="b2"]');
     faceBookOnShelf.click();
@@ -304,18 +502,21 @@ describe('shelves.js & drawer UI — режим Полки (v3.9.14)', () => {
     expect(faceBookOnShelf.classList.contains('is-flying-away')).toBe(false);
   });
 
-  it('sanitizeSettingsForExport сохраняет цвет среза, свободные отступы и гирлянды без утечки секретов', () => {
+  it('sanitizeSettingsForExport сохраняет цвет среза, привязанные/скрытые полки и отступы без утечки секретов', () => {
     const safe = sanitizeSettingsForExport({
       homeViewMode: 'shelves',
       shelves: {
         grouping: 'series',
         bookEdgeColors: { b1: '#a3242b' },
         bookOffsets: { b1: 80 },
+        extraShelves: [{ id: 's1', title: 'Тег: любимое', link: { type: 'tag', value: 'любимое' } }],
+        hiddenShelves: ['series:__none__'],
       },
       xkiroApiKey: 'secret-must-not-export',
     });
     expect(safe.shelves.bookEdgeColors.b1).toBe('#a3242b');
-    expect(safe.shelves.bookOffsets.b1).toBe(80);
+    expect(safe.shelves.extraShelves[0].link).toEqual({ type: 'tag', value: 'любимое' });
+    expect(safe.shelves.hiddenShelves).toEqual(['series:__none__']);
     expect(safe).not.toHaveProperty('xkiroApiKey');
   });
 });

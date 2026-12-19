@@ -1,16 +1,16 @@
 // 📦 BookTrackerPro — shelves.js
-// 🔖 v3.9.14 | 2026-12-18
+// 🔖 v3.9.15 | 2026-12-19
 // 📝 Режим «Полки» для главного экрана:
-//    — Полки и статичный задний фон от края до края экрана (full-bleed без рамки отдельного окна)
-//    — Непрерывная нить предустановленных и собственных гирлянд по всей длине полки с креплением огоньков строго на нити (по касательной к верху огонька)
-//    — Вертикальная перспектива книг при прокрутке экрана: внизу экрана взгляд немного сверху (виден корешок + верхний срез страниц), вверху экрана — прямой взгляд только на корешок
-//    — Плавный бесшовный 2-точечный 3D-вылет и возврат книг на полку (разделённые носитель позиции и 3D-поворот без пауз, рывков и зависания у полки)
-//    — Полный запас высоты над корешками (68px), плотный шаг книг (1px), адаптивное имя автора, свободная расстановка книг и декор до 280 px
+//    — Удаление любых полок (пустая удаляется сразу, для непустой запрашивается целевая полка для переноса книг)
+//    — Добавление любых своих полок или полок с привязкой к серии, подборке, тегу, жанру, автору, статусу чтения или издательству
+//    — Расширенный редактор фото корешка: боковые точки на прямых линиях слева/справа (и сверху/снизу) + кнопка и шкала тонкого угла поворота (-25°..+25°)
+//    — Отображение всех цветных тегов книги и крестика закрытия в правом верхнем углу прямо в 3D-окне книги на полке
+//    — Непрерывные гирлянды, вертикальная перспектива верхнего среза страниц при прокрутке и плавный 2-точечный 3D-вылет/возврат
 // ─────────────────────────────────────────────
 import { loadCovers, saveCover, deleteCover, BOOK_STATUSES } from './db.js';
 import { getSeriesList } from './series.js';
 import {
-  esc, escAttr, safeUrl, showToast, trackOverlay, untrackOverlay,
+  esc, escAttr, safeUrl, sanitizeColor, showToast, trackOverlay, untrackOverlay,
   coverPlaceholderHtml, applyCoverFallback, makeCardKeyboardAccessible,
 } from './utils.js';
 import { icon } from './icons.js';
@@ -84,8 +84,19 @@ let _arrangeMode = false;
 export function isShelfArrangeMode() { return _arrangeMode; }
 export function setShelfArrangeMode(val) { _arrangeMode = Boolean(val); }
 
+export const SHELF_LINK_TYPES = [
+  { id: 'none',       label: 'Своя полка (произвольная)', prefix: '' },
+  { id: 'series',     label: 'Привязать к серии',         prefix: 'Серия: ' },
+  { id: 'collection', label: 'Привязать к подборке',      prefix: 'Подборка: ' },
+  { id: 'tag',        label: 'Привязать к тегу',          prefix: 'Тег: ' },
+  { id: 'genre',      label: 'Привязать к жанру',         prefix: 'Жанр: ' },
+  { id: 'author',     label: 'Привязать к автору',        prefix: 'Автор: ' },
+  { id: 'status',     label: 'Привязать к статусу',       prefix: 'Статус: ' },
+  { id: 'publisher',  label: 'Привязать к издательству',  prefix: 'Издательство: ' },
+];
+
 export const DEFAULT_SHELVES_CONFIG = Object.freeze({
-  grouping: 'series',            // 'series' | 'collections' | 'manual'
+  grouping: 'series',            // 'series' | 'collections' | 'tags' | 'genres' | 'manual'
   background: 'wood-dark',       // SHELF_BACKGROUNDS id
   plankStyle: 'oak-dark',        // SHELF_PLANKS id
   plankTextureMode: 'stretch',   // 'stretch' | 'cover' | 'repeat'
@@ -101,9 +112,11 @@ export const DEFAULT_SHELVES_CONFIG = Object.freeze({
   defaultPlaqueTextColor: '',
   bookDisplay: {},               // { [bookId]: 'spine' | 'cover' }
   bookShelfMap: {},              // { [bookId]: targetShelfId }
-  shelfOverrides: {},            // { [shelfId]: { title?, plaqueColor?, plaqueTextColor?, align?, bookOrder?: string[] } }
-  extraShelves: [],
-  manualShelves: [],
+  shelfOverrides: {},            // { [shelfId]: { title?, plaqueColor?, plaqueTextColor?, align?, bookOrder?: string[], link?: { type, value } } }
+  extraShelves: [],              // [{ id, title, link?: { type, value } }]
+  manualShelves: [],             // [{ id, title, bookIds: string[], link?: { type, value } }]
+  hiddenShelves: [],             // string[] — ID удалённых авто-полок
+  hiddenShelfTargets: {},        // { [deletedShelfId]: targetShelfId } — куда перенесены книги с удалённой полки
   decors: [],                    // [{ id, type, label, customAssetId, shelfId, shelfIndex, position, afterIndex, size (32..280) }]
 });
 
@@ -152,9 +165,17 @@ function normalizeCustomGarland(raw) {
   };
 }
 
+export function normalizeShelfLink(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const type = SHELF_LINK_TYPES.some((t) => t.id === raw.type && t.id !== 'none') ? raw.type : 'none';
+  const value = String(raw.value ?? '').trim();
+  if (type === 'none' || !value) return null;
+  return { type, value };
+}
+
 export function ensureShelvesConfig(raw) {
   const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
-  const grouping = ['series', 'collections', 'manual'].includes(src.grouping) ? src.grouping : 'series';
+  const grouping = ['series', 'collections', 'tags', 'genres', 'manual'].includes(src.grouping) ? src.grouping : 'series';
   const background = SHELF_BACKGROUNDS.some((b) => b.id === src.background) ? src.background : 'wood-dark';
   const plankStyle = SHELF_PLANKS.some((p) => p.id === src.plankStyle) ? src.plankStyle : 'oak-dark';
   const plankTextureMode = ['stretch', 'cover', 'repeat'].includes(src.plankTextureMode) ? src.plankTextureMode : 'stretch';
@@ -214,29 +235,50 @@ export function ensureShelvesConfig(raw) {
   if (src.shelfOverrides && typeof src.shelfOverrides === 'object' && !Array.isArray(src.shelfOverrides)) {
     for (const [k, v] of Object.entries(src.shelfOverrides)) {
       if (!v || typeof v !== 'object') continue;
+      const link = normalizeShelfLink(v.link);
       shelfOverrides[k] = {
         title: typeof v.title === 'string' ? v.title : '',
         plaqueColor: sanitizeHexColor(v.plaqueColor, ''),
         plaqueTextColor: sanitizeHexColor(v.plaqueTextColor, ''),
         align: ['left', 'center', 'right', 'space-around'].includes(v.align) ? v.align : 'left',
         bookOrder: Array.isArray(v.bookOrder) ? v.bookOrder.filter((id) => typeof id === 'string') : [],
+        ...(link ? { link } : {}),
       };
     }
   }
 
   const extraShelves = Array.isArray(src.extraShelves)
-    ? src.extraShelves.filter((s) => s && typeof s.id === 'string').map((s) => ({
-      id: s.id,
-      title: String(s.title || 'Новая полка'),
-    }))
+    ? src.extraShelves.filter((s) => s && typeof s.id === 'string').map((s) => {
+      const link = normalizeShelfLink(s.link);
+      return {
+        id: s.id,
+        title: String(s.title || 'Новая полка'),
+        ...(link ? { link } : {}),
+      };
+    })
     : [];
   const manualShelves = Array.isArray(src.manualShelves)
-    ? src.manualShelves.filter((s) => s && typeof s.id === 'string').map((s) => ({
-      id: s.id,
-      title: String(s.title || 'Полка'),
-      bookIds: Array.isArray(s.bookIds) ? s.bookIds.filter((id) => typeof id === 'string') : [],
-    }))
+    ? src.manualShelves.filter((s) => s && typeof s.id === 'string').map((s) => {
+      const link = normalizeShelfLink(s.link);
+      return {
+        id: s.id,
+        title: String(s.title || 'Полка'),
+        bookIds: Array.isArray(s.bookIds) ? s.bookIds.filter((id) => typeof id === 'string') : [],
+        ...(link ? { link } : {}),
+      };
+    })
     : [];
+  const hiddenShelves = Array.isArray(src.hiddenShelves)
+    ? [...new Set(src.hiddenShelves.filter((id) => typeof id === 'string' && id))]
+    : [];
+  const hiddenShelfTargets = {};
+  if (src.hiddenShelfTargets && typeof src.hiddenShelfTargets === 'object' && !Array.isArray(src.hiddenShelfTargets)) {
+    for (const [fromId, toId] of Object.entries(src.hiddenShelfTargets)) {
+      if (typeof fromId === 'string' && fromId && typeof toId === 'string' && toId && fromId !== toId) {
+        hiddenShelfTargets[fromId] = toId;
+      }
+    }
+  }
   const decors = Array.isArray(src.decors)
     ? src.decors.filter((d) => d && typeof d.id === 'string').map((d) => {
       const rawPos = String(d.position || 'right');
@@ -262,7 +304,7 @@ export function ensureShelvesConfig(raw) {
     garland, customGarlands,
     defaultPlaqueColor, defaultPlaqueTextColor,
     bookDisplay, bookShelfMap, shelfOverrides, extraShelves,
-    manualShelves, decors,
+    manualShelves, hiddenShelves, hiddenShelfTargets, decors,
   };
 }
 
@@ -646,12 +688,42 @@ export function renderSpineInnerHtml(book, { spineUrl = '', spineWidth = 32, inc
 }
 
 // ═══════════════════════════════════════════════
-//  4. ПОСТРОЕНИЕ ПОЛОК
+//  4. ПОСТРОЕНИЕ ПОЛОК (СВОИ, ПРИВЯЗАННЫЕ И УДАЛЯЕМЫЕ ПОЛКИ)
 // ═══════════════════════════════════════════════
+export function getBooksMatchingShelfLink(rawLink, books, collections = []) {
+  const link = normalizeShelfLink(rawLink);
+  if (!link) return [];
+  const list = (books || []).filter((b) => b && b.id !== '__no_book__');
+  const val = link.value;
+  switch (link.type) {
+    case 'series':
+      return list.filter((b) => String(b.series || '').trim() === val);
+    case 'collection': {
+      const col = (collections || []).find((c) => c && (c.id === val || c.name === val));
+      if (!col || !Array.isArray(col.bookIds)) return [];
+      const set = new Set(col.bookIds);
+      return list.filter((b) => set.has(b.id));
+    }
+    case 'tag':
+      return list.filter((b) => Array.isArray(b.tags) && b.tags.includes(val));
+    case 'genre':
+      return list.filter((b) => String(b.genre || '').trim() === val);
+    case 'author':
+      return list.filter((b) => String(b.author || '').trim() === val);
+    case 'status':
+      return list.filter((b) => String(b.status || '') === val);
+    case 'publisher':
+      return list.filter((b) => String(b.publisher || '').trim() === val);
+    default:
+      return [];
+  }
+}
+
 export function buildShelvesData(books, collections, rawConfig) {
   const cfg = ensureShelvesConfig(rawConfig);
   const libBooks = (books || []).filter((b) => b && b.id !== '__no_book__');
   const byId = new Map(libBooks.map((b) => [b.id, b]));
+  const hiddenSet = new Set(cfg.hiddenShelves || []);
   const rawShelves = [];
 
   if (cfg.grouping === 'series') {
@@ -692,16 +764,69 @@ export function buildShelvesData(books, collections, rawConfig) {
         books: [...rest],
       });
     }
+  } else if (cfg.grouping === 'tags') {
+    const tagNames = [...new Set(libBooks.flatMap((b) => (Array.isArray(b.tags) ? b.tags.filter(Boolean) : [])))]
+      .sort((a, b) => a.localeCompare(b, 'ru'));
+    const usedIds = new Set();
+    for (const tg of tagNames) {
+      const tgBooks = libBooks.filter((b) => Array.isArray(b.tags) && b.tags.includes(tg) && !usedIds.has(b.id));
+      tgBooks.forEach((b) => usedIds.add(b.id));
+      rawShelves.push({
+        id: `tag:${tg}`,
+        defaultTitle: `Тег: ${tg}`,
+        books: tgBooks,
+      });
+    }
+    const rest = libBooks.filter((b) => !usedIds.has(b.id));
+    if (rest.length > 0 || rawShelves.length === 0) {
+      rawShelves.push({
+        id: 'tag:__none__',
+        defaultTitle: tagNames.length > 0 ? 'Без тегов' : 'Все книги',
+        books: [...rest],
+      });
+    }
+  } else if (cfg.grouping === 'genres') {
+    const genres = [...new Set(libBooks.map((b) => String(b.genre || '').trim()).filter(Boolean))]
+      .sort((a, b) => a.localeCompare(b, 'ru'));
+    const usedIds = new Set();
+    for (const gn of genres) {
+      const gnBooks = libBooks.filter((b) => String(b.genre || '').trim() === gn);
+      gnBooks.forEach((b) => usedIds.add(b.id));
+      rawShelves.push({
+        id: `genre:${gn}`,
+        defaultTitle: `Жанр: ${gn}`,
+        books: gnBooks,
+      });
+    }
+    const rest = libBooks.filter((b) => !usedIds.has(b.id));
+    if (rest.length > 0 || rawShelves.length === 0) {
+      rawShelves.push({
+        id: 'genre:__none__',
+        defaultTitle: genres.length > 0 ? 'Без жанра' : 'Все книги',
+        books: [...rest],
+      });
+    }
   } else {
     const placed = new Set();
     for (const ms of cfg.manualShelves) {
-      const shelfBooks = ms.bookIds.map((id) => byId.get(id)).filter(Boolean);
-      shelfBooks.forEach((b) => placed.add(b.id));
+      const activeLink = normalizeShelfLink(ms.link || cfg.shelfOverrides[ms.id]?.link);
+      const linkedBooks = activeLink ? getBooksMatchingShelfLink(activeLink, libBooks, collections) : [];
+      const manualBooks = ms.bookIds.map((id) => byId.get(id)).filter(Boolean);
+      const seen = new Set();
+      const shelfBooks = [];
+      for (const b of [...linkedBooks, ...manualBooks]) {
+        if (!seen.has(b.id) && !placed.has(b.id)) {
+          seen.add(b.id);
+          placed.add(b.id);
+          shelfBooks.push(b);
+        }
+      }
       rawShelves.push({
         id: ms.id,
         defaultTitle: ms.title,
-        books: [...shelfBooks],
+        books: shelfBooks,
         isManual: true,
+        link: activeLink,
       });
     }
     const unplaced = libBooks.filter((b) => !placed.has(b.id));
@@ -723,14 +848,47 @@ export function buildShelvesData(books, collections, rawConfig) {
           defaultTitle: ex.title,
           books: [],
           isExtra: true,
+          link: normalizeShelfLink(ex.link || cfg.shelfOverrides[ex.id]?.link),
         });
+      }
+    }
+
+    // Привязанные полки автоматически притягивают книги по своему правилу (серия, подборка, тег, жанр и т.д.)
+    for (const s of rawShelves) {
+      const activeLink = normalizeShelfLink(s.link || cfg.shelfOverrides[s.id]?.link);
+      if (!activeLink) continue;
+      s.link = activeLink;
+      const matched = getBooksMatchingShelfLink(activeLink, libBooks, collections);
+      for (const bookObj of matched) {
+        const mappedTarget = cfg.bookShelfMap[bookObj.id];
+        if (mappedTarget && mappedTarget !== s.id) continue;
+        for (const other of rawShelves) {
+          if (other.id !== s.id) {
+            other.books = other.books.filter((b) => b.id !== bookObj.id);
+          }
+        }
+        if (!s.books.some((b) => b.id === bookObj.id)) {
+          s.books.push(bookObj);
+        }
       }
     }
   }
 
+  const resolveVisibleTarget = (startId) => {
+    let cur = startId;
+    const visited = new Set();
+    while (cur && hiddenSet.has(cur) && cfg.hiddenShelfTargets?.[cur] && !visited.has(cur)) {
+      visited.add(cur);
+      cur = cfg.hiddenShelfTargets[cur];
+    }
+    return (cur && !hiddenSet.has(cur)) ? cur : '';
+  };
+
   if (cfg.grouping !== 'manual' && Object.keys(cfg.bookShelfMap).length > 0) {
     const shelfById = new Map(rawShelves.map((s) => [s.id, s]));
-    for (const [bookId, targetShelfId] of Object.entries(cfg.bookShelfMap)) {
+    for (const [bookId, rawTargetId] of Object.entries(cfg.bookShelfMap)) {
+      const targetShelfId = resolveVisibleTarget(rawTargetId);
+      if (!targetShelfId) continue;
       const targetShelf = shelfById.get(targetShelfId);
       const bookObj = byId.get(bookId);
       if (!targetShelf || !bookObj) continue;
@@ -745,7 +903,25 @@ export function buildShelvesData(books, collections, rawConfig) {
     }
   }
 
-  return rawShelves.map((s) => {
+  // Перенаправляем книги со скрытых/удалённых авто-полок в назначенную пользователем полку и скрываем удалённые полки
+  if (hiddenSet.size > 0) {
+    const shelfById = new Map(rawShelves.map((s) => [s.id, s]));
+    for (const s of rawShelves) {
+      if (!hiddenSet.has(s.id) || s.books.length === 0) continue;
+      const targetId = resolveVisibleTarget(s.id);
+      const destShelf = targetId ? shelfById.get(targetId) : null;
+      if (destShelf && destShelf.id !== s.id) {
+        for (const b of s.books) {
+          if (!destShelf.books.some((x) => x.id === b.id)) destShelf.books.push(b);
+        }
+        s.books = [];
+      }
+    }
+  }
+
+  const visibleShelves = rawShelves.filter((s) => !(hiddenSet.has(s.id) && s.books.length === 0));
+
+  return visibleShelves.map((s) => {
     const ov = cfg.shelfOverrides[s.id] || {};
     let orderedBooks = s.books;
     if (Array.isArray(ov.bookOrder) && ov.bookOrder.length > 0) {
@@ -759,14 +935,101 @@ export function buildShelvesData(books, collections, rawConfig) {
     const plaqueColor = ov.plaqueColor || cfg.defaultPlaqueColor || '#b89149';
     const plaqueTextColor = ov.plaqueTextColor || cfg.defaultPlaqueTextColor || contrastColorForHex(plaqueColor);
     const align = ['left', 'center', 'right', 'space-around'].includes(ov.align) ? ov.align : 'left';
+    const activeLink = normalizeShelfLink(s.link || ov.link);
     return {
       ...s,
+      link: activeLink,
       title: (ov.title && ov.title.trim()) ? ov.title.trim() : s.defaultTitle,
       plaqueColor,
       plaqueTextColor,
       align,
       books: orderedBooks,
     };
+  });
+}
+
+/**
+ * Удаляет любую полку (свою, привязанную или автоматическую):
+ * — если полка пустая, просто удаляет/скрывает её;
+ * — если на полке есть книги, переносит их на выбранную целевую полку (или на создаваемую новую полку).
+ */
+export function applyDeleteShelfToConfig(rawCfg, shelf, { targetShelfId = '', createNewShelfTitle = '' } = {}) {
+  const cfg = ensureShelvesConfig(rawCfg);
+  if (!shelf || !shelf.id) return cfg;
+  const delId = shelf.id;
+  const movingBookIds = (shelf.books || []).map((b) => b.id).filter(Boolean);
+
+  const nextManual = cfg.manualShelves.filter((s) => s.id !== delId).map((s) => ({ ...s, bookIds: [...s.bookIds] }));
+  const nextExtra = cfg.extraShelves.filter((s) => s.id !== delId).map((s) => ({ ...s }));
+  const nextMap = { ...cfg.bookShelfMap };
+  const nextOverrides = { ...cfg.shelfOverrides };
+  delete nextOverrides[delId];
+  let nextHidden = [...cfg.hiddenShelves];
+  const nextTargets = { ...cfg.hiddenShelfTargets };
+
+  let finalTargetId = targetShelfId;
+  if (finalTargetId === '__create_new__' || (!finalTargetId && movingBookIds.length > 0 && createNewShelfTitle)) {
+    const newId = 'shelf_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 5);
+    const title = String(createNewShelfTitle || '').trim() || 'Перенесённые книги';
+    if (cfg.grouping === 'manual') {
+      nextManual.push({ id: newId, title, bookIds: [...movingBookIds] });
+    } else {
+      nextExtra.push({ id: newId, title });
+    }
+    finalTargetId = newId;
+  }
+
+  if (finalTargetId && finalTargetId !== delId) {
+    nextHidden = nextHidden.filter((id) => id !== finalTargetId);
+    delete nextTargets[finalTargetId];
+  }
+
+  if (movingBookIds.length > 0 && finalTargetId && finalTargetId !== delId) {
+    if (cfg.grouping === 'manual') {
+      if (finalTargetId !== 'manual:__unassigned__') {
+        const dest = nextManual.find((s) => s.id === finalTargetId);
+        if (dest) {
+          dest.bookIds = [...new Set([...dest.bookIds, ...movingBookIds])];
+        }
+      }
+      if (!shelf.isManual) {
+        if (!nextHidden.includes(delId)) nextHidden.push(delId);
+        nextTargets[delId] = finalTargetId;
+      }
+    } else {
+      for (const bid of movingBookIds) {
+        nextMap[bid] = finalTargetId;
+      }
+      for (const [bid, sid] of Object.entries(nextMap)) {
+        if (sid === delId) nextMap[bid] = finalTargetId;
+      }
+      if (!shelf.isExtra) {
+        if (!nextHidden.includes(delId)) nextHidden.push(delId);
+        nextTargets[delId] = finalTargetId;
+      }
+    }
+  } else {
+    for (const [bid, sid] of Object.entries(nextMap)) {
+      if (sid === delId) delete nextMap[bid];
+    }
+    if (!shelf.isManual && !shelf.isExtra) {
+      if (!nextHidden.includes(delId)) nextHidden.push(delId);
+    }
+  }
+
+  const nextDecors = cfg.decors.map((d) => (
+    d.shelfId === delId ? { ...d, shelfId: finalTargetId || '' } : d
+  ));
+
+  return ensureShelvesConfig({
+    ...cfg,
+    manualShelves: nextManual,
+    extraShelves: nextExtra,
+    bookShelfMap: nextMap,
+    shelfOverrides: nextOverrides,
+    hiddenShelves: nextHidden,
+    hiddenShelfTargets: nextTargets,
+    decors: nextDecors,
   });
 }
 
@@ -1192,6 +1455,14 @@ export async function renderShelvesView(container, books, collections, settings,
               : 'Нажмите на табличку для настройки полки или на «↔ Расставить книги» для свободного размещения'}
           </span>
         </div>
+        ${shelves.length === 0 ? `
+          <div class="shelf-empty-hint text-center" style="padding:48px 18px">
+            <div style="margin-bottom:10px">Все полки удалены. Создайте свою полку или привяжите её к серии, подборке, тегу или жанру.</div>
+            <button type="button" id="shelf-empty-add-first" class="btn-primary" style="width:auto">
+              ${icon('plus', 14)} Добавить полку
+            </button>
+          </div>
+        ` : ''}
         ${shelves.map((shelf, sIdx) => {
           const bucket = decorsByShelf[sIdx] || { left: [], center: [], right: [], after: new Map() };
           const hasCustomOffsets = shelf.books.some((b) => (cfg.bookOffsets?.[b.id] || 0) > 0);
@@ -1335,9 +1606,12 @@ export async function renderShelvesView(container, books, collections, settings,
     });
   });
 
-  container.querySelector('#shelf-any-add')?.addEventListener('click', () => {
-    openShelfPlaqueAndBooksModal(null, shelves, books, cfg, callbacks);
-  });
+  const openPlaqueEditor = (shelfObj) => {
+    openShelfPlaqueAndBooksModal(shelfObj, shelves, callbacks?.allLibraryBooks || books, cfg, callbacks, collections);
+  };
+
+  container.querySelector('#shelf-any-add')?.addEventListener('click', () => openPlaqueEditor(null));
+  container.querySelector('#shelf-empty-add-first')?.addEventListener('click', () => openPlaqueEditor(null));
 
   container.querySelector('#shelf-arrange-toggle')?.addEventListener('click', () => {
     _arrangeMode = !_arrangeMode;
@@ -1360,7 +1634,7 @@ export async function renderShelvesView(container, books, collections, settings,
     btn.addEventListener('click', () => {
       const sid = btn.dataset.plaqueShelf;
       const shelfObj = shelves.find((s) => s.id === sid);
-      if (shelfObj) openShelfPlaqueAndBooksModal(shelfObj, shelves, books, cfg, callbacks);
+      if (shelfObj) openPlaqueEditor(shelfObj);
     });
   });
 
@@ -1958,10 +2232,25 @@ export function openBookFlipPreview(book, shelves, cfg, assets, callbacks = {}, 
     ? Number(Math.max(0.26, Math.min(0.88, refW / book3dW)).toFixed(4))
     : Number(Math.max(0.22, Math.min(0.95, refW / spine3dW)).toFixed(4));
 
+  const bookTags = Array.isArray(book.tags) ? book.tags.filter(Boolean) : [];
+  const tagDefs = Array.isArray(callbacks?.tags) ? callbacks.tags : [];
+  const tagsMarkup = bookTags.length > 0 ? `
+    <div class="shelf-flip-tags" aria-label="Теги книги">
+      ${bookTags.map((t) => {
+        const tagDef = tagDefs.find((x) => x && x.name === t);
+        const color = sanitizeColor(tagDef?.color, 'var(--accent)');
+        return `<button type="button" class="tag-chip shelf-flip-tag-chip" data-sf-tag="${escAttr(t)}" style="color:${color};border-color:${color}40">${esc(t)}</button>`;
+      }).join('')}
+    </div>
+  ` : '';
+
   overlay.innerHTML = `
     <div class="shelf-flip-stage">
       <div class="shelf-flip-card ${isFaceOutOnShelf ? 'is-faceout-mode' : 'is-spine-mode'}"
            style="--flight-dx:0px;--flight-dy:34px;--flight-sc-x:${scX};--flight-sc-y:${scY};--origin-rot-x:${originRotXDeg}deg">
+        <button type="button" id="sf-close-top" class="icon-btn shelf-flip-close-top" aria-label="Закрыть" title="Закрыть">
+          ${icon('close', 18)}
+        </button>
         <div class="shelf-flip-3d-viewport">
           <div class="shelf-flip-3d-carrier" id="sf-3d-carrier">
             <div class="shelf-flip-3d-book" id="sf-3d-book"
@@ -2003,6 +2292,7 @@ export function openBookFlipPreview(book, shelves, cfg, assets, callbacks = {}, 
             <span class="badge">${esc(st.label)}</span>
             ${book.series ? `<span class="badge">${esc(book.series)}${book.seriesNumber ? ` #${esc(String(book.seriesNumber))}` : ''}</span>` : ''}
           </div>
+          ${tagsMarkup}
 
           <!-- Выбор цвета среза страниц прямо с живым 3D-предпросмотром -->
           <div class="shelf-edge-picker-bar">
@@ -2202,6 +2492,21 @@ export function openBookFlipPreview(book, shelves, cfg, assets, callbacks = {}, 
     await flushDirtyEdgeBeforeClose();
     closeWithReverseAnimation();
   });
+  overlay.querySelector('#sf-close-top')?.addEventListener('click', async () => {
+    await flushDirtyEdgeBeforeClose();
+    closeWithReverseAnimation();
+  });
+  overlay.querySelectorAll('[data-sf-tag]').forEach((chip) => {
+    chip.addEventListener('click', async (ev) => {
+      ev.stopPropagation();
+      const tg = chip.dataset.sfTag;
+      if (tg && typeof callbacks.onFilterTag === 'function') {
+        await flushDirtyEdgeBeforeClose();
+        destroyOverlayImmediate();
+        callbacks.onFilterTag(tg);
+      }
+    });
+  });
   overlay.querySelector('#sf-open-detail')?.addEventListener('click', async () => {
     await flushDirtyEdgeBeforeClose();
     destroyOverlayImmediate();
@@ -2380,6 +2685,8 @@ export async function openSpineCropEditor(fileOrBlob, { allowRetake = false, ini
 
   return new Promise((resolve) => {
     let rotation = 0;
+    let tiltDeg = 0;
+    let tiltPanelOpen = false;
     let box = initialBox
       ? { ...initialBox }
       : { x: 0.36, y: 0.10, w: 0.28, h: 0.80 };
@@ -2394,17 +2701,34 @@ export async function openSpineCropEditor(fileOrBlob, { allowRetake = false, ini
         <div class="spine-cam-topbar">
           <button type="button" class="icon-btn sc-close" aria-label="Отмена">${icon('close', 18)}</button>
           <div class="spine-crop-heading">Границы снимка</div>
-          <button type="button" class="icon-btn sc-rotate" aria-label="Повернуть на 90°" title="Повернуть">↻</button>
+          <div class="flex items-center gap-4">
+            <button type="button" id="sc-tilt-toggle" class="sc-tilt-btn" aria-expanded="false" aria-label="Угол поворота" title="Выровнять наклон фотографии">
+              ∠ <span id="sc-tilt-btn-val">0°</span>
+            </button>
+            <button type="button" class="icon-btn sc-rotate" aria-label="Повернуть на 90°" title="Повернуть на 90°">↻</button>
+          </div>
         </div>
         <div class="spine-crop-workspace">
           <div class="spine-crop-stage" id="sc-stage">
             <canvas id="sc-photo-canvas"></canvas>
             <div class="spine-crop-box" id="sc-box">
-              <span class="sc-handle" data-h="tl"></span>
-              <span class="sc-handle" data-h="tr"></span>
-              <span class="sc-handle" data-h="bl"></span>
-              <span class="sc-handle" data-h="br"></span>
+              <span class="sc-handle" data-h="tl" title="Верхний левый угол"></span>
+              <span class="sc-handle" data-h="tr" title="Верхний правый угол"></span>
+              <span class="sc-handle" data-h="bl" title="Нижний левый угол"></span>
+              <span class="sc-handle" data-h="br" title="Нижний правый угол"></span>
+              <span class="sc-handle sc-handle-side" data-h="l" title="Левая граница корешка"></span>
+              <span class="sc-handle sc-handle-side" data-h="r" title="Правая граница корешка"></span>
+              <span class="sc-handle sc-handle-tb" data-h="t" title="Верхняя граница корешка"></span>
+              <span class="sc-handle sc-handle-tb" data-h="b" title="Нижняя граница корешка"></span>
             </div>
+          </div>
+        </div>
+        <div class="spine-tilt-panel hidden" id="sc-tilt-panel">
+          <div class="spine-tilt-controls">
+            <button type="button" id="sc-tilt-minus" class="btn-secondary btn-small" style="width:auto;padding:4px 10px" aria-label="Повернуть на -0.5°">−0.5°</button>
+            <input type="range" id="sc-tilt-range" min="-25" max="25" step="0.5" value="0" aria-label="Тонкий угол поворота корешка"/>
+            <button type="button" id="sc-tilt-plus" class="btn-secondary btn-small" style="width:auto;padding:4px 10px" aria-label="Повернуть на +0.5°">+0.5°</button>
+            <button type="button" id="sc-tilt-reset" class="btn-secondary btn-small" style="width:auto;padding:4px 10px" aria-label="Сбросить угол">0°</button>
           </div>
         </div>
         <div class="spine-crop-actions">
@@ -2421,6 +2745,10 @@ export async function openSpineCropEditor(fileOrBlob, { allowRetake = false, ini
     document.body.appendChild(overlay);
     const photoCanvas = overlay.querySelector('#sc-photo-canvas');
     const boxEl = overlay.querySelector('#sc-box');
+    const tiltToggleBtn = overlay.querySelector('#sc-tilt-toggle');
+    const tiltBtnVal = overlay.querySelector('#sc-tilt-btn-val');
+    const tiltPanel = overlay.querySelector('#sc-tilt-panel');
+    const tiltRange = overlay.querySelector('#sc-tilt-range');
 
     const cleanup = (result) => {
       URL.revokeObjectURL(loaded.url);
@@ -2430,11 +2758,18 @@ export async function openSpineCropEditor(fileOrBlob, { allowRetake = false, ini
     };
     trackOverlay(overlay, { onClose: () => cleanup(null) });
 
+    const formatTiltLabel = (deg) => {
+      const rounded = Math.round(deg * 10) / 10;
+      if (rounded === 0) return '0°';
+      return `${rounded > 0 ? '+' : ''}${rounded}°`;
+    };
+
     const syncBoxDom = () => {
       boxEl.style.left = `${(box.x * 100).toFixed(2)}%`;
       boxEl.style.top = `${(box.y * 100).toFixed(2)}%`;
       boxEl.style.width = `${(box.w * 100).toFixed(2)}%`;
       boxEl.style.height = `${(box.h * 100).toFixed(2)}%`;
+      boxEl.classList.toggle('is-grid-visible', tiltPanelOpen || tiltDeg !== 0);
     };
 
     const drawRotatedPhoto = () => {
@@ -2449,17 +2784,41 @@ export async function openSpineCropEditor(fileOrBlob, { allowRetake = false, ini
       photoCanvas.width = w;
       photoCanvas.height = h;
       const ctx = photoCanvas.getContext('2d');
-      ctx.save();
-      ctx.translate(w / 2, h / 2);
-      ctx.rotate((rotation * Math.PI) / 180);
-      const drawW = swap ? h : w;
-      const drawH = swap ? w : h;
-      ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
-      ctx.restore();
+      if (ctx) {
+        ctx.fillStyle = '#080605';
+        ctx.fillRect(0, 0, w, h);
+        ctx.save();
+        ctx.translate(w / 2, h / 2);
+        ctx.rotate(((rotation + tiltDeg) * Math.PI) / 180);
+        const drawW = swap ? h : w;
+        const drawH = swap ? w : h;
+        ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+        ctx.restore();
+      }
+      if (tiltBtnVal) tiltBtnVal.textContent = formatTiltLabel(tiltDeg);
+      if (tiltRange) tiltRange.value = String(tiltDeg);
+      tiltToggleBtn?.classList.toggle('has-tilt', tiltDeg !== 0);
       syncBoxDom();
     };
 
     drawRotatedPhoto();
+
+    const applyFineTilt = (nextDeg) => {
+      tiltDeg = Math.round(clampNum(nextDeg, -25, 25, 0) * 2) / 2;
+      drawRotatedPhoto();
+    };
+
+    tiltToggleBtn?.addEventListener('click', () => {
+      tiltPanelOpen = !tiltPanelOpen;
+      tiltPanel?.classList.toggle('hidden', !tiltPanelOpen);
+      tiltToggleBtn.classList.toggle('active', tiltPanelOpen);
+      tiltToggleBtn.setAttribute('aria-expanded', String(tiltPanelOpen));
+      syncBoxDom();
+    });
+    tiltRange?.addEventListener('input', () => applyFineTilt(Number(tiltRange.value)));
+    overlay.querySelector('#sc-tilt-minus')?.addEventListener('click', () => applyFineTilt(tiltDeg - 0.5));
+    overlay.querySelector('#sc-tilt-plus')?.addEventListener('click', () => applyFineTilt(tiltDeg + 0.5));
+    overlay.querySelector('#sc-tilt-reset')?.addEventListener('click', () => applyFineTilt(0));
 
     let dragMode = null;
     let dragStart = null;
@@ -2526,7 +2885,8 @@ export async function openSpineCropEditor(fileOrBlob, { allowRetake = false, ini
       const out = document.createElement('canvas');
       out.width = targetW;
       out.height = targetH;
-      out.getContext('2d').drawImage(photoCanvas, sx, sy, sw, sh, 0, 0, out.width, out.height);
+      const outCtx = out.getContext('2d');
+      if (outCtx) outCtx.drawImage(photoCanvas, sx, sy, sw, sh, 0, 0, out.width, out.height);
       const outBlob = await new Promise((r) => out.toBlob((b) => r(b), 'image/jpeg', 0.91));
       cleanup(outBlob);
     });
@@ -2762,17 +3122,122 @@ function openMoveBookToShelfModal(book, shelves, cfg, callbacks) {
   });
 }
 
-function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks) {
+function openDeleteShelfTransferModal(shelf, otherShelves) {
+  return new Promise((resolve) => {
+    const bookCount = (shelf?.books || []).length;
+    const hasOthers = Array.isArray(otherShelves) && otherShelves.length > 0;
+    const defaultTarget = hasOthers ? otherShelves[0].id : '__create_new__';
+
+    const overlay = document.createElement('div');
+    overlay.className = 'overlay';
+    overlay.setAttribute('role', 'dialog');
+    overlay.setAttribute('aria-modal', 'true');
+    overlay.innerHTML = `
+      <div class="overlay-panel" style="width:min(94vw,440px)">
+        <div class="overlay-header">
+          <h2>${icon('trash', 16)} Удаление полки с книгами</h2>
+          <button type="button" class="icon-btn dst-close">${icon('close', 16)}</button>
+        </div>
+        <div class="overlay-body">
+          <div class="text-small mb-12">
+            На полке <strong>«${esc(shelf?.title || 'Полка')}»</strong> сейчас <strong>${bookCount}</strong> кн.
+            Выберите, на какую полку переместить книги перед удалением:
+          </div>
+          <div class="form-group">
+            <label for="dst-shelf-select">Целевая полка для книг</label>
+            <select id="dst-shelf-select">
+              ${(otherShelves || []).map((s) => `
+                <option value="${escAttr(s.id)}">${esc(s.title)} (${s.books.length} кн.)</option>
+              `).join('')}
+              <option value="__create_new__" ${!hasOthers ? 'selected' : ''}>➕ Создать новую полку для этих книг...</option>
+            </select>
+          </div>
+          <div class="form-group ${defaultTarget === '__create_new__' ? '' : 'hidden'}" id="dst-new-shelf-wrap">
+            <label for="dst-new-shelf-title">Название новой полки</label>
+            <input type="text" id="dst-new-shelf-title" value="Перенесённые книги" placeholder="Например: Архивная полка"/>
+          </div>
+          <div class="flex gap-8 mt-12">
+            <button type="button" id="dst-cancel" class="btn-secondary" style="flex:1">Отмена</button>
+            <button type="button" id="dst-confirm-del" class="btn-primary" style="flex:1.3">
+              ${icon('check', 15)} Переместить и удалить
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const finish = (val) => {
+      overlay.remove();
+      untrackOverlay(overlay);
+      resolve(val);
+    };
+    trackOverlay(overlay, { onClose: () => finish(null) });
+
+    const sel = overlay.querySelector('#dst-shelf-select');
+    const newWrap = overlay.querySelector('#dst-new-shelf-wrap');
+    const newTitleInp = overlay.querySelector('#dst-new-shelf-title');
+
+    sel?.addEventListener('change', () => {
+      newWrap?.classList.toggle('hidden', sel.value !== '__create_new__');
+    });
+    overlay.querySelector('.dst-close')?.addEventListener('click', () => finish(null));
+    overlay.querySelector('#dst-cancel')?.addEventListener('click', () => finish(null));
+    overlay.querySelector('#dst-confirm-del')?.addEventListener('click', () => {
+      finish({
+        targetShelfId: sel?.value || defaultTarget,
+        createNewShelfTitle: newTitleInp?.value?.trim() || 'Перенесённые книги',
+      });
+    });
+  });
+}
+
+function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks, collections = []) {
   const libBooks = (books || []).filter((b) => b && b.id !== '__no_book__');
   const isNew = !shelf;
   const shelfId = shelf?.id || ('shelf_' + Date.now().toString(36));
   const ov = cfg.shelfOverrides[shelfId] || {};
+  const existingLink = normalizeShelfLink(shelf?.link || ov.link);
 
   let currentColor = ov.plaqueColor || shelf?.plaqueColor || cfg.defaultPlaqueColor || '#b89149';
   let customTextColor = ov.plaqueTextColor || '';
   let useAutoText = !customTextColor;
   let currentAlign = ov.align || shelf?.align || 'left';
+  let linkType = existingLink?.type || 'none';
+  let linkValue = existingLink?.value || '';
+  let lastAutoSuggestedTitle = '';
   const selectedIds = new Set((shelf?.books || []).map((b) => b.id));
+
+  const tagDefs = Array.isArray(callbacks?.tags) ? callbacks.tags : [];
+  const uniqSorted = (arr) => [...new Set(arr.map((x) => String(x || '').trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
+
+  const getLinkOptionsForType = (type) => {
+    switch (type) {
+      case 'series':
+        return uniqSorted(libBooks.map((b) => b.series)).map((v) => ({ value: v, label: v }));
+      case 'collection':
+        return (collections || []).filter((c) => c && c.id).map((c) => ({
+          value: c.id,
+          label: `${c.emoji ? c.emoji + ' ' : ''}${c.name}`,
+          rawName: c.name,
+        }));
+      case 'tag':
+        return uniqSorted([
+          ...tagDefs.map((t) => t?.name),
+          ...libBooks.flatMap((b) => (Array.isArray(b.tags) ? b.tags : [])),
+        ]).map((v) => ({ value: v, label: `#${v}` }));
+      case 'genre':
+        return uniqSorted(libBooks.map((b) => b.genre)).map((v) => ({ value: v, label: v }));
+      case 'author':
+        return uniqSorted(libBooks.map((b) => b.author)).map((v) => ({ value: v, label: v }));
+      case 'status':
+        return Object.entries(BOOK_STATUSES).map(([k, info]) => ({ value: k, label: info.label }));
+      case 'publisher':
+        return uniqSorted(libBooks.map((b) => b.publisher)).map((v) => ({ value: v, label: v }));
+      default:
+        return [];
+    }
+  };
 
   const overlay = document.createElement('div');
   overlay.className = 'overlay';
@@ -2786,6 +3251,23 @@ function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks) 
         <button type="button" class="icon-btn sp-close">${icon('close', 16)}</button>
       </div>
       <div class="overlay-body">
+        <div class="form-group">
+          <label>Тип полки / привязка</label>
+          <div class="form-row">
+            <div class="form-group" style="margin-bottom:0">
+              <select id="sp-link-type" aria-label="Тип привязки полки">
+                ${SHELF_LINK_TYPES.map((lt) => `
+                  <option value="${lt.id}" ${linkType === lt.id ? 'selected' : ''}>${esc(lt.label)}</option>
+                `).join('')}
+              </select>
+            </div>
+            <div class="form-group ${linkType === 'none' ? 'hidden' : ''}" id="sp-link-val-wrap" style="margin-bottom:0">
+              <select id="sp-link-val-select" aria-label="Значение привязки"></select>
+              <input type="text" id="sp-link-val-custom" class="mt-8 hidden" placeholder="Введите своё значение..."/>
+            </div>
+          </div>
+        </div>
+
         <div class="form-group">
           <label>Подпись на табличке</label>
           <input type="text" id="sp-title" value="${escAttr(shelf?.title || '')}" placeholder="Например: Любимая фантастика"/>
@@ -2806,7 +3288,7 @@ function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks) 
           <div class="mb-8" style="display:flex;justify-content:center;padding:10px;background:#261a12;border-radius:10px">
             <span id="sp-live-plaque" class="shelf-plaque" style="--plaque-bg:${escAttr(currentColor)};--plaque-fg:${escAttr(useAutoText ? contrastColorForHex(currentColor) : customTextColor)}">
               <span class="shelf-plaque-text" id="sp-live-text">${esc(shelf?.title || 'Название полки')}</span>
-              <span class="shelf-plaque-count">${selectedIds.size}</span>
+              <span class="shelf-plaque-count" id="sp-live-count">${selectedIds.size}</span>
             </span>
           </div>
           <div class="plaque-color-presets">
@@ -2852,7 +3334,7 @@ function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks) 
 
         <div class="flex gap-8 mt-12">
           <button type="button" id="sp-save" class="btn-primary" style="flex:1">${icon('check', 15)} Сохранить</button>
-          ${(shelf?.isManual || shelf?.isExtra) ? `<button type="button" id="sp-del" class="btn-secondary" style="width:auto">Удалить полку</button>` : ''}
+          ${!isNew ? `<button type="button" id="sp-del" class="btn-secondary" style="width:auto">${icon('trash', 14)} Удалить полку</button>` : ''}
         </div>
       </div>
     </div>
@@ -2866,9 +3348,19 @@ function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks) 
   const alignSel = overlay.querySelector('#sp-align');
   const livePlaque = overlay.querySelector('#sp-live-plaque');
   const liveText = overlay.querySelector('#sp-live-text');
+  const liveCount = overlay.querySelector('#sp-live-count');
   const colorInp = overlay.querySelector('#sp-plaque-color');
   const autoTextCb = overlay.querySelector('#sp-auto-text');
   const textColorInp = overlay.querySelector('#sp-text-color');
+  const linkTypeSel = overlay.querySelector('#sp-link-type');
+  const linkValWrap = overlay.querySelector('#sp-link-val-wrap');
+  const linkValSel = overlay.querySelector('#sp-link-val-select');
+  const linkValCustom = overlay.querySelector('#sp-link-val-custom');
+
+  const refreshCheckedCount = () => {
+    const cnt = overlay.querySelectorAll('#sp-book-list input:checked').length;
+    if (liveCount) liveCount.textContent = String(cnt);
+  };
 
   const refreshLive = () => {
     const fg = useAutoText ? contrastColorForHex(currentColor) : (textColorInp.value || contrastColorForHex(currentColor));
@@ -2876,7 +3368,87 @@ function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks) 
     livePlaque.style.setProperty('--plaque-fg', fg);
     liveText.textContent = titleInp.value.trim() || shelf?.defaultTitle || 'Название полки';
     if (useAutoText) textColorInp.value = fg;
+    refreshCheckedCount();
   };
+
+  const resolveCurrentLink = () => {
+    if (!linkType || linkType === 'none') return null;
+    const rawVal = (linkValSel?.value === '__custom__')
+      ? (linkValCustom?.value || '').trim()
+      : (linkValSel?.value || '').trim();
+    return normalizeShelfLink({ type: linkType, value: rawVal });
+  };
+
+  const applyLinkAutoSelection = (shouldAutoName = true) => {
+    const activeLink = resolveCurrentLink();
+    if (!activeLink) return;
+    const matched = getBooksMatchingShelfLink(activeLink, libBooks, collections);
+    const matchedIds = new Set(matched.map((b) => b.id));
+    overlay.querySelectorAll('#sp-book-list input[type="checkbox"]').forEach((cb) => {
+      if (matchedIds.has(cb.value)) cb.checked = true;
+    });
+
+    if (shouldAutoName) {
+      const typeInfo = SHELF_LINK_TYPES.find((t) => t.id === activeLink.type);
+      const opts = getLinkOptionsForType(activeLink.type);
+      const foundOpt = opts.find((o) => o.value === activeLink.value);
+      const displayVal = foundOpt?.rawName || foundOpt?.label?.replace(/^#/, '') || activeLink.value;
+      const suggested = `${typeInfo?.prefix || ''}${displayVal}`;
+      const curTitle = titleInp.value.trim();
+      if (!curTitle || curTitle === lastAutoSuggestedTitle) {
+        titleInp.value = suggested;
+        lastAutoSuggestedTitle = suggested;
+      }
+    }
+    refreshLive();
+  };
+
+  const populateLinkValueOptions = (triggerSelection = false) => {
+    if (!linkType || linkType === 'none') {
+      linkValWrap?.classList.add('hidden');
+      linkValCustom?.classList.add('hidden');
+      return;
+    }
+    linkValWrap?.classList.remove('hidden');
+    const opts = getLinkOptionsForType(linkType);
+    const allowCustomText = !['collection', 'status'].includes(linkType);
+    const hasExistingInOpts = opts.some((o) => o.value === linkValue);
+
+    let html = opts.map((o) => (
+      `<option value="${escAttr(o.value)}" ${o.value === linkValue ? 'selected' : ''}>${esc(o.label)}</option>`
+    )).join('');
+    if (allowCustomText) {
+      const selectCustom = (!hasExistingInOpts && Boolean(linkValue)) || opts.length === 0;
+      html += `<option value="__custom__" ${selectCustom ? 'selected' : ''}>✏️ Своё значение...</option>`;
+    }
+    linkValSel.innerHTML = html;
+
+    const isCustomMode = linkValSel.value === '__custom__';
+    linkValCustom?.classList.toggle('hidden', !isCustomMode);
+    if (isCustomMode && linkValue && !hasExistingInOpts) {
+      linkValCustom.value = linkValue;
+    }
+    if (triggerSelection) applyLinkAutoSelection(true);
+  };
+
+  populateLinkValueOptions(false);
+
+  linkTypeSel?.addEventListener('change', () => {
+    linkType = linkTypeSel.value;
+    linkValue = '';
+    populateLinkValueOptions(true);
+  });
+  linkValSel?.addEventListener('change', () => {
+    const isCustom = linkValSel.value === '__custom__';
+    linkValCustom?.classList.toggle('hidden', !isCustom);
+    if (!isCustom) linkValue = linkValSel.value;
+    applyLinkAutoSelection(true);
+  });
+  linkValCustom?.addEventListener('input', () => {
+    linkValue = linkValCustom.value.trim();
+    applyLinkAutoSelection(true);
+  });
+  overlay.querySelector('#sp-book-list')?.addEventListener('change', refreshCheckedCount);
 
   titleInp.addEventListener('input', refreshLive);
   alignSel.addEventListener('change', () => { currentAlign = alignSel.value; });
@@ -2918,6 +3490,7 @@ function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks) 
     const checkedBookIds = [...overlay.querySelectorAll('#sp-book-list input:checked')].map((cb) => cb.value);
     const applyAll = overlay.querySelector('#sp-apply-all-plaques')?.checked;
     const fgToSave = useAutoText ? '' : textColorInp.value;
+    const activeLink = resolveCurrentLink();
 
     const nextCfg = {
       ...cfg,
@@ -2925,6 +3498,7 @@ function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks) 
       bookShelfMap: { ...cfg.bookShelfMap },
       extraShelves: [...cfg.extraShelves],
       manualShelves: [...cfg.manualShelves],
+      hiddenShelves: (cfg.hiddenShelves || []).filter((id) => id !== shelfId),
     };
 
     if (applyAll) {
@@ -2936,18 +3510,32 @@ function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks) 
     }
 
     if (cfg.grouping === 'manual') {
+      const entry = {
+        id: shelfId,
+        title: newTitle || 'Полка',
+        bookIds: checkedBookIds,
+        ...(activeLink ? { link: activeLink } : {}),
+      };
       const idx = nextCfg.manualShelves.findIndex((s) => s.id === shelfId);
-      if (idx >= 0) {
-        nextCfg.manualShelves[idx] = { ...nextCfg.manualShelves[idx], title: newTitle || 'Полка', bookIds: checkedBookIds };
-      } else {
-        nextCfg.manualShelves.push({ id: shelfId, title: newTitle || 'Полка', bookIds: checkedBookIds });
-      }
+      if (idx >= 0) nextCfg.manualShelves[idx] = entry;
+      else nextCfg.manualShelves.push(entry);
       nextCfg.manualShelves = nextCfg.manualShelves.map((ms) => (
         ms.id === shelfId ? ms : { ...ms, bookIds: ms.bookIds.filter((id) => !checkedBookIds.includes(id)) }
       ));
     } else {
       if (isNew) {
-        nextCfg.extraShelves.push({ id: shelfId, title: newTitle || 'Новая полка' });
+        nextCfg.extraShelves.push({
+          id: shelfId,
+          title: newTitle || 'Новая полка',
+          ...(activeLink ? { link: activeLink } : {}),
+        });
+      } else {
+        const exIdx = nextCfg.extraShelves.findIndex((s) => s.id === shelfId);
+        if (exIdx >= 0) {
+          const nextEx = { id: shelfId, title: newTitle || nextCfg.extraShelves[exIdx].title };
+          if (activeLink) nextEx.link = activeLink;
+          nextCfg.extraShelves[exIdx] = nextEx;
+        }
       }
       for (const bid of checkedBookIds) {
         nextCfg.bookShelfMap[bid] = shelfId;
@@ -2959,7 +3547,7 @@ function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks) 
       }
     }
 
-    nextCfg.shelfOverrides[shelfId] = {
+    const nextOverride = {
       ...(nextCfg.shelfOverrides[shelfId] || {}),
       title: (!isNew && newTitle === shelf?.defaultTitle) ? '' : (newTitle || ''),
       plaqueColor: applyAll ? '' : currentColor,
@@ -2967,10 +3555,13 @@ function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks) 
       align: currentAlign,
       bookOrder: checkedBookIds,
     };
+    if (activeLink) nextOverride.link = activeLink;
+    else delete nextOverride.link;
+    nextCfg.shelfOverrides[shelfId] = nextOverride;
 
     await callbacks.onUpdateConfig?.(nextCfg);
     close();
-    showToast('✅ Полка обновлена', 'success');
+    showToast(isNew ? '✅ Новая полка добавлена' : '✅ Полка обновлена', 'success');
   });
 
   const moveManual = async (dir) => {
@@ -2986,16 +3577,24 @@ function openShelfPlaqueAndBooksModal(shelf, allShelves, books, cfg, callbacks) 
   overlay.querySelector('#sp-down')?.addEventListener('click', () => moveManual(1));
 
   overlay.querySelector('#sp-del')?.addEventListener('click', async () => {
-    const ok = await showConfirm('Удалить эту полку? Книги останутся в библиотеке.', { danger: true });
-    if (!ok) return;
-    const nextManual = cfg.manualShelves.filter((s) => s.id !== shelfId);
-    const nextExtra = cfg.extraShelves.filter((s) => s.id !== shelfId);
-    const nextMap = { ...cfg.bookShelfMap };
-    for (const [bid, sid] of Object.entries(nextMap)) {
-      if (sid === shelfId) delete nextMap[bid];
+    const shelfBooks = shelf?.books || [];
+    if (shelfBooks.length === 0) {
+      const ok = await showConfirm(`Удалить пустую полку «${shelf?.title || 'Полка'}»?`, { okText: 'Удалить', danger: true });
+      if (!ok) return;
+      const nextCfg = applyDeleteShelfToConfig(cfg, shelf);
+      await callbacks.onUpdateConfig?.(nextCfg);
+      close();
+      showToast('🗑️ Пустая полка удалена', 'info');
+      return;
     }
-    await callbacks.onUpdateConfig?.({ ...cfg, manualShelves: nextManual, extraShelves: nextExtra, bookShelfMap: nextMap });
+
+    const otherShelves = (allShelves || []).filter((s) => s && s.id !== shelfId);
+    const transferChoice = await openDeleteShelfTransferModal(shelf, otherShelves);
+    if (!transferChoice) return;
+    const nextCfg = applyDeleteShelfToConfig(cfg, shelf, transferChoice);
+    await callbacks.onUpdateConfig?.(nextCfg);
     close();
+    showToast('✅ Книги перемещены, полка удалена', 'success');
   });
 }
 
@@ -3539,8 +4138,15 @@ export function renderShelvesSettingsMarkup(settings) {
         <select id="set-shelf-grouping">
           <option value="series" ${cfg.grouping === 'series' ? 'selected' : ''}>По сериям</option>
           <option value="collections" ${cfg.grouping === 'collections' ? 'selected' : ''}>По подборкам</option>
-          <option value="manual" ${cfg.grouping === 'manual' ? 'selected' : ''}>Вручную (свои полки и подписи)</option>
+          <option value="tags" ${cfg.grouping === 'tags' ? 'selected' : ''}>По тегам</option>
+          <option value="genres" ${cfg.grouping === 'genres' ? 'selected' : ''}>По жанрам</option>
+          <option value="manual" ${cfg.grouping === 'manual' ? 'selected' : ''}>Вручную (свои и привязанные полки)</option>
         </select>
+        ${cfg.hiddenShelves.length > 0 ? `
+          <button type="button" id="set-shelf-restore-hidden" class="btn-secondary btn-small mt-8" style="width:auto">
+            ↺ Восстановить удалённые авто-полки (${cfg.hiddenShelves.length})
+          </button>
+        ` : ''}
       </div>
 
       <div class="form-row">
@@ -3665,6 +4271,10 @@ export function bindShelvesSettingsEvents(root, books, collections, settings, ca
   };
 
   root.querySelector('#set-shelf-grouping')?.addEventListener('change', (e) => update({ grouping: e.target.value }));
+  root.querySelector('#set-shelf-restore-hidden')?.addEventListener('click', () => {
+    update({ hiddenShelves: [], hiddenShelfTargets: {} });
+    showToast('↺ Удалённые авто-полки восстановлены', 'info');
+  });
   root.querySelector('#set-shelf-garland')?.addEventListener('change', (e) => update({ garland: e.target.value }));
   root.querySelector('#set-shelf-plank-mode')?.addEventListener('change', (e) => update({ plankTextureMode: e.target.value }));
 
