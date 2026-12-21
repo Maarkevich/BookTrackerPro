@@ -478,14 +478,19 @@ export async function repairDanglingRefs() {
   if (!db.objectStoreNames.contains('collections') && !db.objectStoreNames.contains('challenges')) return 0;
 
   const existingIds = new Set();
-  await new Promise((resolve) => {
-    const req = db.transaction('books', 'readonly').objectStore('books').getAll();
-    req.onsuccess = () => {
-      for (const b of req.result || []) existingIds.add(b.id);
-      resolve();
-    };
-    req.onerror = () => resolve(); // best-effort ремонт — сбой чтения не прерывает init
+  // 🆕 v3.9.17: если книги прочитать не удалось (сбой IDB / нехватка места) — НЕ чистим ссылки:
+  // раньше сбой чтения превращался в «книг нет» и из подборок/челленджей стирались ВСЕ bookIds.
+  const booksReadOk = await new Promise((resolve) => {
+    try {
+      const req = db.transaction('books', 'readonly').objectStore('books').getAll();
+      req.onsuccess = () => {
+        for (const b of req.result || []) existingIds.add(b.id);
+        resolve(true);
+      };
+      req.onerror = () => resolve(false);
+    } catch { resolve(false); }
   });
+  if (!booksReadOk) return 0;
   // Даже если книг нет вообще — любые ссылки dangling, ремонт их вычистит.
 
   return new Promise((resolve, reject) => {
@@ -1547,6 +1552,33 @@ export async function getDBSize() {
     if (usage < 1024 * 1024) return (usage / 1024).toFixed(1) + ' КБ';
     return (usage / (1024 * 1024)).toFixed(1) + ' МБ';
   } catch { return 'недоступно'; }
+}
+
+/**
+ * 🆕 v3.9.17: защита данных от автоматической очистки браузером.
+ * По умолчанию хранилище сайта «лучшее из возможного» (best-effort): при нехватке места
+ * браузер (особенно на планшетах Xiaomi/MIUI) вправе целиком удалить IndexedDB —
+ * приложение после этого выглядит «как только что установленное».
+ * navigator.storage.persist() переводит хранилище в постоянный режим.
+ */
+export async function requestPersistentStorage() {
+  const out = { supported: false, persisted: false, requested: false, usage: 0, quota: 0 };
+  try {
+    const st = typeof navigator !== 'undefined' ? navigator.storage : null;
+    if (!st) return out;
+    out.supported = typeof st.persist === 'function';
+    if (typeof st.persisted === 'function') out.persisted = Boolean(await st.persisted());
+    if (out.supported && !out.persisted) {
+      out.requested = true;
+      out.persisted = Boolean(await st.persist());
+    }
+    if (typeof st.estimate === 'function') {
+      const est = await st.estimate();
+      out.usage = Number(est?.usage) || 0;
+      out.quota = Number(est?.quota) || 0;
+    }
+  } catch { /* браузер не поддерживает / отклонил запрос */ }
+  return out;
 }
 
 // ═══════════════════════════════════════════════

@@ -42,7 +42,7 @@ import {
   loadCollections, loadChallenges, loadTags, putTag, delTag,
   moveCollection, getNextCollectionOrder,
   exportAll, importAll, getDBSize,
-  inspectIndexedDbCovers, deleteCoversByKeys,
+  inspectIndexedDbCovers, deleteCoversByKeys, requestPersistentStorage,
   repairCovers, isValidCoverBlob,
   repairDanglingRefs, DBBlockedError,
   putPendingSync, getPendingSync, saveReviewForBook
@@ -357,6 +357,9 @@ async function init() {
     if (mc) mc.innerHTML = '<div class="empty-state">⚠️ Не удалось открыть базу данных<br><span class="small text-muted">Обновите страницу и попробуйте ещё раз.</span></div>';
     return;
   }
+  // 🆕 v3.9.17: просим браузер сделать хранилище ПОСТОЯННЫМ, чтобы он не удалял базу при нехватке места
+  // (на планшетах Xiaomi иначе возможна полная потеря данных: приложение выглядит «как только установленное»)
+  requestPersistentStorage().then((st) => { S.storageStatus = st; }).catch(() => {});
   const repaired = await repairCovers();
   if (repaired > 0) console.log('[Cover] Удалено битых обложек: ' + repaired);
   // 🆕 P1-8: чистим dangling bookIds в подборках/челленджах (ссылки на удалённые книги)
@@ -404,6 +407,72 @@ async function init() {
   renderTab('books');
   document.addEventListener('data-changed', refreshData);
   handleManifestShortcuts();
+  setTimeout(() => { try { maybeShowBackupReminder(); } catch { /* ignore */ } }, 4000);
+}
+
+// ═══════════════════════════════════════════════
+//  🆕 v3.9.17: РЕЗЕРВНАЯ КОПИЯ — единый экспорт и напоминание
+// ═══════════════════════════════════════════════
+const LS_LAST_EXPORT = 'btp_last_export_at';
+const LS_BACKUP_SNOOZE = 'btp_backup_snooze_until';
+const BACKUP_REMINDER_DAYS = 7;
+
+export async function runExportBackup() {
+  try {
+    // 🆕 P2-1: exportAll отклоняется при сбое чтения ЛЮБОГО store —
+    // неполный backup не скачивается и не показывается «успех».
+    const data = await exportAll();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    // 🆕 P2-9: triggerDownload revoke'ит object URL после click/tick
+    const url = triggerDownload(blob, `booktracker-backup-${new Date().toISOString().slice(0, 10)}.json`);
+    if (!url) { console.error('[export] no download url'); return false; }
+    try { localStorage.setItem(LS_LAST_EXPORT, String(Date.now())); } catch { /* ignore */ }
+    showToast('📤 Экспортировано', 'success');
+    return true;
+  } catch (e) {
+    console.error('[export]', e);
+    showToast('❌ Ошибка экспорта: данные не выгружены (неполный backup не создаётся)', 'error');
+    return false;
+  }
+}
+
+export function shouldShowBackupReminder(bookCount, lastExportMs, snoozeUntilMs, nowMs = Date.now()) {
+  if (bookCount < 5) return false;
+  if (snoozeUntilMs && nowMs < snoozeUntilMs) return false;
+  if (!lastExportMs) return true;
+  return (nowMs - lastExportMs) > BACKUP_REMINDER_DAYS * 86400000;
+}
+
+function maybeShowBackupReminder() {
+  if (document.getElementById('backup-reminder')) return;
+  let last = 0;
+  let snooze = 0;
+  try {
+    last = Number(localStorage.getItem(LS_LAST_EXPORT)) || 0;
+    snooze = Number(localStorage.getItem(LS_BACKUP_SNOOZE)) || 0;
+  } catch { /* ignore */ }
+  const count = S.books.filter((b) => b.id !== '__no_book__').length;
+  if (!shouldShowBackupReminder(count, last, snooze)) return;
+
+  const bar = document.createElement('div');
+  bar.id = 'backup-reminder';
+  bar.className = 'backup-reminder';
+  bar.setAttribute('role', 'status');
+  bar.innerHTML = `
+    <div class="backup-reminder-text">💾 ${last ? 'Давно не было резервной копии' : 'Резервной копии ещё нет'} — сохраните библиотеку в файл, чтобы не потерять данные.</div>
+    <div class="backup-reminder-actions">
+      <button type="button" class="btn-primary btn-small" data-br="save" style="width:auto">Сохранить</button>
+      <button type="button" class="btn-secondary btn-small" data-br="later" style="width:auto">Позже</button>
+    </div>
+  `;
+  document.body.appendChild(bar);
+  bar.querySelector('[data-br="save"]')?.addEventListener('click', async () => {
+    if (await runExportBackup()) bar.remove();
+  });
+  bar.querySelector('[data-br="later"]')?.addEventListener('click', () => {
+    try { localStorage.setItem(LS_BACKUP_SNOOZE, String(Date.now() + 3 * 86400000)); } catch { /* ignore */ }
+    bar.remove();
+  });
 }
 
 // ═══════════════════════════════════════════════
@@ -5494,6 +5563,9 @@ async function handleResetAiUsage() {
 // ═══════════════════════════════════════════════
 //  НАСТРОЙКИ (🆕 площадка через attachCustomSelect)
 // ═══════════════════════════════════════════════
+// Кеш списков AI-моделей по профилям (модульный — используется и в настройках, и в очистке кеша)
+const _loadedModelsByProfile = new Map();
+
 function renderSettingsTab() {
   const s = S.settings;
   const migratedAi = migrateAiSettings(s);
@@ -5733,10 +5805,12 @@ function renderSettingsTab() {
       </div>
       <div class="btn-group"><button id="set-clear" class="btn-danger">Очистить всё</button></div>
       <div class="hint mt-8">Размер базы: <span id="set-dbsize">...</span></div>
+      <div id="set-storage-status" class="storage-status-box mt-8"></div>
+      <div class="hint mt-4" id="set-last-backup"></div>
     </div>
     <div class="settings-section">
       <h3>${icon('gear', 15)} О приложении</h3>
-      <p class="hint">Book Tracker Pro v3.9.16 · Трекер книг для бук-блогера · Работает оффлайн</p>
+      <p class="hint">Book Tracker Pro v3.9.17 · Трекер книг для бук-блогера · Работает оффлайн</p>
     </div>
   `;
 
@@ -5899,8 +5973,6 @@ function renderSettingsTab() {
   };
   const providerDefaultEndpoint = (provider) =>
     AI_PROVIDER_DEFAULT_ENDPOINTS?.[provider] || (provider === 'ollama' ? 'http://localhost:11434' : '');
-
-  const _loadedModelsByProfile = new Map();
 
   const populateTaskModelDropdowns = () => {
     const curProfiles = Array.isArray(S.settings.ai?.profiles) ? S.settings.ai.profiles : [];
@@ -6290,20 +6362,47 @@ function renderSettingsTab() {
     }
   });
 
-  bind('#set-export', async () => {
-    try {
-      // 🆕 P2-1: exportAll отклоняется при сбое чтения ЛЮБОГО store —
-      // неполный backup не скачивается и не показывается «успех».
-      const data = await exportAll();
-      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
-      // 🆕 P2-9: triggerDownload revoke'ит object URL после click/tick
-      const url = triggerDownload(blob, `booktracker-backup-${new Date().toISOString().slice(0, 10)}.json`);
-      if (!url) { console.error('[export] no download url'); return; }
-      showToast('📤 Экспортировано', 'success');
-    } catch (e) {
-      console.error('[export]', e);
-      showToast('❌ Ошибка экспорта: данные не выгружены (неполный backup не создаётся)', 'error');
+  const renderStorageStatus = () => {
+    const box = mc.querySelector('#set-storage-status');
+    const lastEl = mc.querySelector('#set-last-backup');
+    if (lastEl) {
+      let lastMs = 0;
+      try { lastMs = Number(localStorage.getItem(LS_LAST_EXPORT)) || 0; } catch { /* ignore */ }
+      lastEl.textContent = lastMs
+        ? `Последняя резервная копия: ${new Date(lastMs).toLocaleDateString('ru-RU')}`
+        : 'Резервная копия ещё не сохранялась';
     }
+    if (!box) return;
+    const st = S.storageStatus;
+    if (!st || !st.supported) {
+      box.className = 'storage-status-box mt-8 is-warn';
+      box.innerHTML = '<span>⚠️ Браузер не поддерживает блокировку автоочистки. Регулярно делайте «Экспорт»!</span>';
+      return;
+    }
+    if (st.persisted) {
+      const usageStr = st.quota > 0 ? ` · занято ${formatCacheBytes(st.usage)} из ${formatCacheBytes(st.quota)}` : '';
+      box.className = 'storage-status-box mt-8 is-ok';
+      box.innerHTML = `<span>🛡️ Хранилище защищено от автоочистки браузером${usageStr}</span>`;
+    } else {
+      box.className = 'storage-status-box mt-8 is-warn';
+      box.innerHTML = `
+        <span>⚠️ Хранилище не защищено браузером — при нехватке памяти система может очистить данные. Установите приложение на главный экран и делайте «Экспорт».</span>
+        <button type="button" id="set-storage-persist" class="btn-secondary btn-small" style="width:auto;margin-top:6px">Запросить защиту</button>
+      `;
+      box.querySelector('#set-storage-persist')?.addEventListener('click', async () => {
+        S.storageStatus = await requestPersistentStorage();
+        renderStorageStatus();
+        showToast(S.storageStatus.persisted
+          ? '🛡️ Хранилище защищено от автоочистки'
+          : '⚠️ Браузер пока не выдал защиту — добавьте PWA на экран «Домой» и делайте резервные копии',
+          S.storageStatus.persisted ? 'success' : 'info');
+      });
+    }
+  };
+  renderStorageStatus();
+
+  bind('#set-export', async () => {
+    if (await runExportBackup()) renderStorageStatus();
   });
   const importFile = mc.querySelector('#set-import-file');
   bind('#set-import', () => importFile.click());
@@ -6359,7 +6458,8 @@ async function dbSafe(op, errorMsg) {
     return true;
   } catch (err) {
     console.error('[DB]', errorMsg, err);
-    showToast('❌ ' + errorMsg, 'error');
+    const isQuota = err?.name === 'QuotaExceededError' || /quota/i.test(String(err?.message || ''));
+    showToast('❌ ' + errorMsg + (isQuota ? ' (недостаточно памяти — очистите кеш или освободите место на устройстве)' : ''), 'error');
     return false;
   }
 }
@@ -6591,7 +6691,9 @@ if (!document.getElementById('fab-styles')) {
 }
 
 // ═══════════════════════════════════════════════
-//  🆕 v3.9.16: ВЫБОРОЧНАЯ ОЧИСТКА КЕША И МЕДИА-ХРАНИЛИЩА
+//  🆕 v3.9.17: ВЫБОРОЧНАЯ ОЧИСТКА КЕША И МЕДИА-ХРАНИЛИЩА
+//  Окно открывается МГНОВЕННО (счётчики без чтения тел файлов),
+//  а размеры тяжёлых Cache Storage считаются в фоне с лимитом времени.
 // ═══════════════════════════════════════════════
 function formatCacheBytes(bytes) {
   const n = Math.max(0, Number(bytes) || 0);
@@ -6600,31 +6702,42 @@ function formatCacheBytes(bytes) {
   return `${(n / (1024 * 1024)).toFixed(2)} МБ`;
 }
 
-async function measureCacheStorageGroup(cacheNames) {
+async function countCacheStorageEntries(cacheNames) {
   let count = 0;
-  let bytes = 0;
-  if (typeof caches === 'undefined' || !cacheNames.length) return { count, bytes };
+  if (typeof caches === 'undefined') return count;
   for (const name of cacheNames) {
     try {
       const c = await caches.open(name);
-      const reqs = await c.keys();
-      count += reqs.length;
-      for (const req of reqs) {
-        try {
-          const res = await c.match(req);
-          if (!res) continue;
-          const cl = Number(res.headers?.get?.('content-length'));
-          if (Number.isFinite(cl) && cl > 0) {
-            bytes += cl;
-          } else if (typeof res.clone === 'function') {
-            const blob = await res.clone().blob();
-            bytes += blob?.size || 0;
-          }
-        } catch { /* opaque / unreadable entry */ }
-      }
+      count += (await c.keys()).length;
     } catch { /* ignore */ }
   }
-  return { count, bytes };
+  return count;
+}
+
+// Фоновый подсчёт размера: сначала заголовок content-length, чтение тела — только пока не вышел бюджет времени
+export async function measureCacheNamesBytes(cacheNames, { budgetMs = 2500 } = {}) {
+  let bytes = 0;
+  let partial = false;
+  if (typeof caches === 'undefined' || !cacheNames?.length) return { bytes, partial };
+  const deadline = Date.now() + budgetMs;
+  for (const name of cacheNames) {
+    let c;
+    try { c = await caches.open(name); } catch { continue; }
+    let reqs = [];
+    try { reqs = await c.keys(); } catch { continue; }
+    for (const req of reqs) {
+      try {
+        const res = await c.match(req);
+        if (!res) continue;
+        const cl = Number(res.headers?.get?.('content-length'));
+        if (Number.isFinite(cl) && cl > 0) { bytes += cl; continue; }
+        if (Date.now() > deadline) { partial = true; continue; }
+        const blob = await res.clone().blob();
+        bytes += blob?.size || 0;
+      } catch { /* opaque / unreadable entry */ }
+    }
+  }
+  return { bytes, partial };
 }
 
 export async function inspectAppCaches() {
@@ -6638,10 +6751,10 @@ export async function inspectAppCaches() {
   const swOcrNames = allCacheNames.filter((n) => n.startsWith('btp-ocr-'));
   const swShellNames = allCacheNames.filter((n) => !n.startsWith('btp-covers-') && !n.startsWith('btp-ocr-'));
 
-  const [swShell, swCovers, swOcr, idb] = await Promise.all([
-    measureCacheStorageGroup(swShellNames),
-    measureCacheStorageGroup(swCoverNames),
-    measureCacheStorageGroup(swOcrNames),
+  const [coversCount, ocrCount, shellCount, idb] = await Promise.all([
+    countCacheStorageEntries(swCoverNames),
+    countCacheStorageEntries(swOcrNames),
+    countCacheStorageEntries(swShellNames),
     inspectIndexedDbCovers().catch(() => ({
       bookCovers: { keys: [], bytes: 0 },
       spines: { keys: [], bytes: 0 },
@@ -6650,7 +6763,7 @@ export async function inspectAppCaches() {
     })),
   ]);
 
-  // Временные кеши в localStorage (превью ссылок Microlink и служебные временные ключи, БЕЗ книг и API-ключей)
+  // Временные кеши в localStorage (превью ссылок Microlink и служебные ключи, БЕЗ книг и API-ключей)
   const tempLsKeys = [];
   let tempLsBytes = 0;
   try {
@@ -6669,10 +6782,11 @@ export async function inspectAppCaches() {
       id: 'sw_covers',
       title: 'Сетевой кеш обложек (Service Worker)',
       desc: 'Закешированные обложки, загруженные из интернета (btp-covers-*). Подгрузятся заново при наличии сети.',
-      count: swCovers.count,
-      bytes: swCovers.bytes,
+      count: coversCount,
+      bytes: 0,
+      needsMeasure: coversCount > 0,
       cacheNames: swCoverNames,
-      defaultChecked: swCovers.count > 0,
+      defaultChecked: coversCount > 0,
     },
     {
       id: 'temp_previews',
@@ -6686,18 +6800,20 @@ export async function inspectAppCaches() {
     {
       id: 'sw_ocr',
       title: 'Офлайн-кеш OCR / Tesseract',
-      desc: 'Тяжёлые файлы распознавания текста (WASM + русская языковая модель). При следующем OCR скачаются заново.',
-      count: swOcr.count,
-      bytes: swOcr.bytes,
+      desc: 'Тяжёлые файлы распознавания текста (WASM + русская языковая модель). При следующем OCR скачаются заново (нужен интернет).',
+      count: ocrCount,
+      bytes: 0,
+      needsMeasure: ocrCount > 0,
       cacheNames: swOcrNames,
       defaultChecked: false,
     },
     {
       id: 'sw_shell',
       title: 'Кеш файлов интерфейса приложения (PWA)',
-      desc: 'HTML, CSS и JS-файлы оболочки приложения (btp-v*). При следующем обновлении страницы загрузятся с сервера.',
-      count: swShell.count,
-      bytes: swShell.bytes,
+      desc: 'HTML, CSS и JS-файлы оболочки приложения (btp-v*). Для следующего запуска потребуется интернет — приложение загрузит файлы заново.',
+      count: shellCount,
+      bytes: 0,
+      needsMeasure: shellCount > 0,
       cacheNames: swShellNames,
       defaultChecked: false,
     },
@@ -6792,7 +6908,7 @@ export async function openSelectiveCacheModal({ onCleaned = null } = {}) {
         <button type="button" class="icon-btn cm-close" aria-label="Закрыть">${icon('close', 16)}</button>
       </div>
       <div class="overlay-body" id="cm-body">
-        <div class="text-small text-muted">⏳ Подсчитываю размер кешей и медиа-хранилища...</div>
+        <div class="text-small text-muted">⏳ Загружаю список категорий...</div>
       </div>
     </div>
   `;
@@ -6800,10 +6916,25 @@ export async function openSelectiveCacheModal({ onCleaned = null } = {}) {
   const close = () => { overlay.remove(); untrackOverlay(overlay); };
   trackOverlay(overlay, { onClose: close });
   overlay.querySelector('.cm-close')?.addEventListener('click', close);
-
-  const cats = await inspectAppCaches();
   const body = overlay.querySelector('#cm-body');
+
+  let cats;
+  try {
+    cats = await inspectAppCaches();
+  } catch (err) {
+    console.error('[cache-manager]', err);
+    if (body) {
+      body.innerHTML = '<div class="text-small">❌ Не удалось получить список кеша. Закройте окно и попробуйте ещё раз.</div>';
+    }
+    return;
+  }
   if (!body || !overlay.isConnected) return;
+
+  const sizeLabel = (c) => {
+    if (c.needsMeasure && !c._measured) return `${c.count} шт. · считаю размер…`;
+    const approx = c._partial ? '≥ ' : '';
+    return `${c.count} шт. · ${approx}${formatCacheBytes(c.bytes)}`;
+  };
 
   body.innerHTML = `
     <div class="text-small text-muted mb-12">
@@ -6818,7 +6949,7 @@ export async function openSelectiveCacheModal({ onCleaned = null } = {}) {
             <div class="cache-cat-info">
               <div class="cache-cat-head">
                 <span>${esc(c.title)}</span>
-                <span class="cache-cat-size">${c.count} шт. · ${formatCacheBytes(c.bytes)}</span>
+                <span class="cache-cat-size" data-cm-size="${escAttr(c.id)}">${sizeLabel(c)}</span>
               </div>
               <div class="cache-cat-desc">${esc(c.desc)}</div>
             </div>
@@ -6842,7 +6973,8 @@ export async function openSelectiveCacheModal({ onCleaned = null } = {}) {
   const syncSelectedTotal = () => {
     const checked = [...body.querySelectorAll('#cm-list input[type="checkbox"]:checked')].map((cb) => cb.value);
     const bytes = checked.reduce((sum, id) => sum + (byId.get(id)?.bytes || 0), 0);
-    if (totalEl) totalEl.textContent = `${formatCacheBytes(bytes)} (${checked.length} кат.)`;
+    const pending = checked.some((id) => byId.get(id)?.needsMeasure && !byId.get(id)?._measured);
+    if (totalEl) totalEl.textContent = `${pending ? '≥ ' : ''}${formatCacheBytes(bytes)} (${checked.length} кат.)`;
     if (clearBtn) clearBtn.disabled = checked.length === 0;
     return checked;
   };
@@ -6861,11 +6993,32 @@ export async function openSelectiveCacheModal({ onCleaned = null } = {}) {
     const selectedIds = syncSelectedTotal();
     if (selectedIds.length === 0) return;
     clearBtn.disabled = true;
-    const res = await clearSelectedCaches(selectedIds, cats);
-    await onCleaned?.(res);
-    close();
-    showToast(`🧹 Очищено: ${res.clearedCategories} кат. (освобождено ~${formatCacheBytes(res.freedBytes)})`, 'success');
+    try {
+      const res = await clearSelectedCaches(selectedIds, cats);
+      await onCleaned?.(res);
+      close();
+      showToast(`🧹 Очищено: ${res.clearedCategories} кат. (освобождено ~${formatCacheBytes(res.freedBytes)})`, 'success');
+    } catch (err) {
+      console.error('[cache-manager] clear', err);
+      clearBtn.disabled = false;
+      showToast('❌ Не удалось очистить выбранное', 'error');
+    }
   });
+
+  // Фоновый подсчёт размеров тяжёлых Cache Storage — окно уже доступно и работает
+  (async () => {
+    for (const c of cats) {
+      if (!c.needsMeasure) continue;
+      if (!overlay.isConnected) return;
+      const { bytes, partial } = await measureCacheNamesBytes(c.cacheNames, { budgetMs: 2500 });
+      c.bytes = bytes;
+      c._partial = partial;
+      c._measured = true;
+      const el = body.querySelector(`[data-cm-size="${c.id}"]`);
+      if (el) el.textContent = sizeLabel(c);
+      syncSelectedTotal();
+    }
+  })();
 }
 
 // ═══════════════════════════════════════════════

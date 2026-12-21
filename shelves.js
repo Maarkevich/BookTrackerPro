@@ -191,6 +191,10 @@ export function ensureShelvesConfig(raw) {
       if (Number.isFinite(Number(ov.heightPct)) && Number(ov.heightPct) > 0) {
         entry.heightPct = Math.round(clampNum(ov.heightPct, 65, 150, 100));
       }
+      // Абсолютная («выровненная») высота корешка в px при масштабе 100% — одинакова у всех выровненных книг
+      if (Number.isFinite(Number(ov.heightPx)) && Number(ov.heightPx) > 0) {
+        entry.heightPx = Math.round(clampNum(ov.heightPx, 90, 300, 175));
+      }
       if (Number.isFinite(Number(ov.widthPx)) && Number(ov.widthPx) > 0) {
         entry.widthPx = Math.round(clampNum(ov.widthPx, 14, 120, 40));
       }
@@ -651,9 +655,10 @@ export function computeShelfBookDimensions(book, cfg, { lineCount = 1, hasCustom
   const globalScale = clampNum(cfg?.bookScale, 70, 145, 100) / 100;
   const bookHeightMul = ov.heightPct ? (ov.heightPct / 100) : 1;
 
+  // Естественный «разнобой» высот (170..185 px по хешу id) НЕ применяется, если книга выровнена по абсолютной высоте (heightPx)
   const hHash = hashStr(String(book?.id || book?.title || '')) % 16;
-  const baseHeight = 170 + hHash;
-  const height = Math.max(112, Math.min(280, Math.round(baseHeight * globalScale * bookHeightMul)));
+  const baseHeight = ov.heightPx ? ov.heightPx : (170 + hHash);
+  const height = Math.max(112, Math.min(300, Math.round(baseHeight * globalScale * bookHeightMul)));
 
   if (ov.widthPx) {
     return { width: ov.widthPx, height };
@@ -2216,8 +2221,24 @@ function bindShelfInteraction(container, books, shelves, cfg, assets, callbacks)
 export function openBookShelfSizeModal(book, cfg, callbacks, currentShelf = null) {
   const curOv = cfg.bookSizeOverrides?.[book.id] || {};
   let heightPct = curOv.heightPct || 100;
+  let heightPx = curOv.heightPx || 0;      // абсолютная (выровненная) высота при масштабе 100%
+  let heightTouched = false;                // пользователь двигал ползунок высоты
   let widthPx = curOv.widthPx || 0;
   const shelfBooks = Array.isArray(currentShelf?.books) ? currentShelf.books : [];
+  const globalScale = clampNum(cfg.bookScale, 70, 145, 100) / 100;
+
+  // Высота этой книги (px на экране) с учётом положения ползунка — эталон для выравнивания остальных
+  const currentBookHeightPx = () => {
+    const entry = { ...(cfg.bookSizeOverrides?.[book.id] || {}) };
+    if (heightTouched || !heightPx) {
+      delete entry.heightPx;
+      if (heightPct !== 100) entry.heightPct = heightPct; else delete entry.heightPct;
+    }
+    return computeShelfBookDimensions(book, {
+      ...cfg,
+      bookSizeOverrides: { ...cfg.bookSizeOverrides, [book.id]: entry },
+    }).height;
+  };
 
   const overlay = document.createElement('div');
   overlay.className = 'overlay';
@@ -2233,12 +2254,11 @@ export function openBookShelfSizeModal(book, cfg, callbacks, currentShelf = null
       <div class="overlay-body">
         <div class="text-small text-muted mb-12">Настройка габаритов книги «${esc(book.title)}» на полке:</div>
         <div class="form-group">
-          <label>Высота книги относительно полки: <strong id="bsz-h-val">${heightPct}%</strong></label>
+          <label>Высота книги: <strong id="bsz-h-val"></strong></label>
           <input type="range" id="bsz-h" min="70" max="140" step="2" value="${heightPct}"/>
           ${shelfBooks.length > 1 ? `
-            <button type="button" id="bsz-match-shelf-height" class="btn-secondary btn-small mt-8" style="width:100%">
-              📐 Выровнять все книги на этой полке по высоте (${heightPct}%)
-            </button>
+            <button type="button" id="bsz-match-shelf-height" class="btn-secondary btn-small mt-8" style="width:100%"></button>
+            <div class="text-small text-muted mt-8">Все книги на полке получат точно такую же высоту в пикселях, как у этой книги (проценты у разных книг дают разную высоту, поэтому выравнивание идёт по абсолютному размеру).</div>
           ` : ''}
         </div>
         <div class="form-group">
@@ -2269,9 +2289,12 @@ export function openBookShelfSizeModal(book, cfg, callbacks, currentShelf = null
 
   const syncUi = () => {
     heightPct = Number(hInp.value) || 100;
-    hVal.textContent = `${heightPct}%`;
+    const shownPx = currentBookHeightPx();
+    hVal.textContent = (!heightTouched && heightPx > 0)
+      ? `выровнена · ${shownPx} px`
+      : `${heightPct}% · ${shownPx} px`;
     if (matchShelfBtn) {
-      matchShelfBtn.textContent = `📐 Выровнять все книги на этой полке по высоте (${heightPct}%)`;
+      matchShelfBtn.textContent = `📐 Выровнять все книги на полке по высоте этой книги (${shownPx} px)`;
     }
     wInp.disabled = wAuto.checked;
     if (wAuto.checked) {
@@ -2284,28 +2307,33 @@ export function openBookShelfSizeModal(book, cfg, callbacks, currentShelf = null
   };
   syncUi();
 
-  hInp.addEventListener('input', syncUi);
+  hInp.addEventListener('input', () => {
+    heightTouched = true;
+    heightPx = 0;
+    syncUi();
+  });
   wInp.addEventListener('input', syncUi);
   wAuto.addEventListener('change', syncUi);
   overlay.querySelector('.bsz-close').addEventListener('click', close);
 
   matchShelfBtn?.addEventListener('click', async () => {
+    // Эталонная высота этой книги (px) → базовое значение без глобального масштаба
+    const targetPx = currentBookHeightPx();
+    const baseHeightPx = Math.round(clampNum(targetPx / globalScale, 90, 300, 175));
     const nextOverrides = { ...cfg.bookSizeOverrides };
     for (const b of shelfBooks) {
-      const prev = nextOverrides[b.id] || {};
-      const nextEntry = { ...prev };
-      if (heightPct !== 100) nextEntry.heightPct = heightPct;
-      else delete nextEntry.heightPct;
+      const nextEntry = { ...(nextOverrides[b.id] || {}) };
+      nextEntry.heightPx = baseHeightPx;
+      delete nextEntry.heightPct;
       if (b.id === book.id) {
         if (widthPx > 0) nextEntry.widthPx = widthPx;
         else delete nextEntry.widthPx;
       }
-      if (Object.keys(nextEntry).length > 0) nextOverrides[b.id] = nextEntry;
-      else delete nextOverrides[b.id];
+      nextOverrides[b.id] = nextEntry;
     }
     await callbacks.onUpdateConfig?.({ ...cfg, bookSizeOverrides: nextOverrides });
     close();
-    showToast(`📐 Все книги на полке (${shelfBooks.length} шт.) выровнены по высоте ${heightPct}%`, 'success');
+    showToast(`📐 Все книги на полке (${shelfBooks.length} шт.) выровнены по высоте ${targetPx} px`, 'success');
   });
 
   overlay.querySelector('#bsz-reset').addEventListener('click', async () => {
@@ -2318,11 +2346,12 @@ export function openBookShelfSizeModal(book, cfg, callbacks, currentShelf = null
 
   overlay.querySelector('#bsz-save').addEventListener('click', async () => {
     const nextOverrides = { ...cfg.bookSizeOverrides };
-    if (heightPct === 100 && widthPx === 0) {
+    const keepAlignedPx = !heightTouched && heightPx > 0;
+    if (!keepAlignedPx && heightPct === 100 && widthPx === 0) {
       delete nextOverrides[book.id];
     } else {
       nextOverrides[book.id] = {
-        ...(heightPct !== 100 ? { heightPct } : {}),
+        ...(keepAlignedPx ? { heightPx } : (heightPct !== 100 ? { heightPct } : {})),
         ...(widthPx > 0 ? { widthPx } : {}),
       };
     }

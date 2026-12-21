@@ -521,19 +521,26 @@ describe('shelves.js & drawer UI — режим Полки (v3.9.15)', () => {
     expect(safe).not.toHaveProperty('xkiroApiKey');
   });
 
-  it('настройка размера книги: кнопка «Выровнять все книги на этой полке по высоте» задаёт единую высоту всем книгам полки, сохраняя индивидуальную толщину', async () => {
+  it('настройка размера книги: кнопка «Выровнять все книги на этой полке по высоте» задаёт единую АБСОЛЮТНУЮ высоту (heightPx) всем книгам полки, сохраняя индивидуальную толщину', async () => {
     let savedCfg = null;
     const cfg = ensureShelvesConfig({
       bookSizeOverrides: { b2: { widthPx: 46 } },
     });
-    const shelf = { id: 'series:Эпоха мёртвых', title: 'Серия: Эпоха мёртвых', books: [SAMPLE_BOOKS[0], SAMPLE_BOOKS[1]] };
+    const bookA = { ...SAMPLE_BOOKS[0], id: 'book-alpha-tall' };
+    const bookB = { ...SAMPLE_BOOKS[1], id: 'b2' };
+    // До выравнивания у книг разная базовая высота из-за hashStr(id) % 16
+    const beforeA = computeShelfBookDimensions(bookA, cfg).height;
+    const beforeB = computeShelfBookDimensions(bookB, cfg).height;
+    expect(beforeA).not.toBe(beforeB);
 
-    openBookShelfSizeModal(SAMPLE_BOOKS[0], cfg, {
+    const shelf = { id: 'series:Эпоха мёртвых', title: 'Серия: Эпоха мёртвых', books: [bookA, bookB] };
+
+    openBookShelfSizeModal(bookA, cfg, {
       onUpdateConfig: async (next) => { savedCfg = next; },
     }, shelf);
 
     const hRange = document.querySelector('#bsz-h');
-    hRange.value = '118';
+    hRange.value = '100';
     hRange.dispatchEvent(new Event('input'));
 
     const matchBtn = document.querySelector('#bsz-match-shelf-height');
@@ -541,9 +548,14 @@ describe('shelves.js & drawer UI — режим Полки (v3.9.15)', () => {
     matchBtn.click();
     await Promise.resolve();
 
-    expect(savedCfg.bookSizeOverrides.b1.heightPct).toBe(118);
-    expect(savedCfg.bookSizeOverrides.b2.heightPct).toBe(118);
-    expect(savedCfg.bookSizeOverrides.b2.widthPx).toBe(46);
+    expect(savedCfg.bookSizeOverrides[bookA.id].heightPx).toBeGreaterThanOrEqual(90);
+    expect(savedCfg.bookSizeOverrides[bookB.id].heightPx).toBe(savedCfg.bookSizeOverrides[bookA.id].heightPx);
+    expect(savedCfg.bookSizeOverrides[bookB.id].widthPx).toBe(46);
+
+    // После выравнивания итоговая высота в пикселях у ВСЕХ книг на полке строго одинаковая
+    const afterA = computeShelfBookDimensions(bookA, savedCfg).height;
+    const afterB = computeShelfBookDimensions(bookB, savedCfg).height;
+    expect(afterA).toBe(afterB);
   });
 
   it('перестановка книг в режиме «↔ Расставить»: перескок через соседние книги с расхождением соседей и тихое сохранение без моргания экрана', async () => {
